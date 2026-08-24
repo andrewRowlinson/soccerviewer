@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # Build locally and publish dist/ to the gh-pages branch.
 set -euo pipefail
 
@@ -37,7 +38,7 @@ BUILD=$(mktemp -d)
 TMP=$(mktemp -d)
 trap 'rm -rf "$BUILD" "$TMP"' EXIT
 
-echo "exporting $SRC…"
+echo "exporting ${SRC}…"
 git archive HEAD | tar -x -C "$BUILD"
 
 if [ ! -f "$BUILD/package-lock.json" ]; then
@@ -82,8 +83,8 @@ echo
 cd "$TMP"
 git init -q -b gh-pages
 git add -A
-git -c user.name=deploy -c user.email=deploy@localhost commit -qm "deploy $SRC"
+git -c user.name=deploy -c user.email=deploy@localhost commit -qm "deploy ${SRC}"
 echo "pushing to gh-pages…"
 git push -f -q "$REMOTE" gh-pages
 
-echo "done — deployed $SRC"
+echo "done — deployed ${SRC}"
