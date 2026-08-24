@@ -70,7 +70,9 @@ cp -R "$BUILD/dist/." "$TMP/"
 for f in LICENSE THIRD_PARTY_NOTICES.md; do
   [ -f "$BUILD/$f" ] || {
     echo "ERROR: $f is not committed — it must be published with the site."; exit 1; }
-  cp "$BUILD/$f" "$TMP/"
+  # Pages serves extension-less files as application/octet-stream, so the
+  # browser would download LICENSE instead of showing it: publish it as .txt.
+  case "$f" in LICENSE) cp "$BUILD/$f" "$TMP/LICENSE.txt" ;; *) cp "$BUILD/$f" "$TMP/" ;; esac
 done
 
 touch "$TMP/.nojekyll"
