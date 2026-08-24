@@ -96,8 +96,13 @@
   <button id="helpBtn" title="controls & what things mean">?</button>
 </div>
 <script type="module">
+// quiet console by default: the load-time narration — every decision the
+// reenactment makes (glued goals, ghost runs, turns, lofted balls…) — prints
+// only with ?debug in the URL. Errors and warnings always print.
+const DEBUG = new URLSearchParams(location.search).has('debug');
+const dlog = (...a) => { if (DEBUG) console.log(...a); };
 const trace = m => {
-  console.log('[boot]', m);
+  if (DEBUG || /ERROR|FAILED/.test(m)) console.log('[boot]', m);
   const el = document.getElementById('status');
   if (el) el.textContent = m;
 };
@@ -494,7 +499,7 @@ try {
     }
     throwsBySlot.get(slot).push({ seq, x: spot.x, z: spot.z, yaw });
   }
-  console.log('[events]', [...throwsBySlot.values()].flat().length,
+  dlog('[events]', [...throwsBySlot.values()].flat().length,
               'throw-ins aligned & snapped to the touchline');
 
   // ---- possession events -> pass / shot / first-touch / keeper actions ----
@@ -527,7 +532,8 @@ try {
            WINDOW w AS (PARTITION BY player_id ORDER BY seq)),
          ev AS (
            SELECT player_id, frame_start, frame_end, end_type, start_type,
-                  is_header, high_pass, one_touch, hand_pass, carry
+                  is_header, high_pass, one_touch, hand_pass, carry,
+                  minute_start, second_start
            FROM read_csv_auto('events.csv')
            WHERE event_type = 'player_possession')
     SELECT e.player_id, e.end_type, e.start_type, e.is_header, e.high_pass,
@@ -610,6 +616,7 @@ try {
         if (!ghostBySlot.has(slot)) ghostBySlot.set(slot, []);
         ghostBySlot.get(slot).push({
           a: seqS, b: Math.max(seqS, seqE), pre: legIn, post: legOut,
+          mm: `${raw.minute_start}:${String(Number(raw.second_start)).padStart(2, '0')}`,
           // stand a boot's length on his own side of the ball
           x: bwx + (pwx - bwx) / l * 0.35,
           z: bwz + (pwz - bwz) / l * 0.35 });
@@ -639,8 +646,10 @@ try {
         // the bar (~2.4 m); a chip, lob, or skied effort arcs well above it
         key = Number(raw.apex) > 3 ? 'shot_loft' : 'shot';
         if (key === 'shot_loft')
-          console.log(`[events] lofted shot ~${Math.floor(seqE / FPS / 60)}:`
-            + `${String(Math.floor(seqE / FPS) % 60).padStart(2, '0')} `
+          // match clock (as the moments dropdown shows), not the
+          // dead-time-compressed timeline clock
+          dlog(`[events] lofted shot ${raw.minute_start}:`
+            + `${String(Number(raw.second_start)).padStart(2, '0')} `
             + `${roster[slot - 1]?.name ?? ''} (apex ${Number(raw.apex).toFixed(1)} m)`);
       }
       else if (raw.end_type === 'clearance' || tru(raw.high_pass)) key = 'highpass';
@@ -864,7 +873,7 @@ try {
           { seq: rec, key: 'gk_ground', release: false, fx: d ? d.x : 0, fz: d ? d.z : 0 });
         fumbles++;
       }
-      if (fumbles) console.log('[events]', fumbles, 'keeper fumble(s): catch cut at contact + scoop at recovery');
+      if (fumbles) dlog('[events]', fumbles, 'keeper fumble(s): catch cut at contact + scoop at recovery');
     }
   }
   // ---- challenges: on_ball_engagement -> tackler clip + victim reaction ----
@@ -971,11 +980,11 @@ try {
       const dep = rows.find(r => Math.hypot(r.x - a0.x, r.y - a0.y) > 1.2);
       downs[k].act.standSeq = dep ? dep.seq : downs[k].seq + 150;
     }
-    console.log('[events] foul victims stay down (track-measured):',
+    dlog('[events] foul victims stay down (track-measured):',
       downs.map(d => d.act.standSeq
         ? `${((d.act.standSeq - d.seq) / FPS).toFixed(1)}s` : '?').join(' '));
   }
-  console.log(`[events] ${nTackles} challenges + ${nTrips} victim reactions`
+  dlog(`[events] ${nTackles} challenges + ${nTrips} victim reactions`
     + ` (sliding/* stays unwired — the feed carries no tackle technique)`);
 
   // ---- jump-to-moment list: goals, shots, corners, free kicks ----
@@ -1125,7 +1134,7 @@ try {
     }
     if (pending.length) {
       moments.goal.sort((p, q) => p.seq - q.seq);
-      console.log(`[events] ${pending.length} goal(s) recovered from the scoreline`
+      dlog(`[events] ${pending.length} goal(s) recovered from the scoreline`
         + ` — no lead_to_goal chain (penalty, own goal, or unattributed);`
         + ` anchored on the ball's last visit to the goal line`);
     }
@@ -1145,7 +1154,7 @@ try {
     jumpEl.appendChild(og);
   }
   jumpEl.hidden = jumpEl.children.length <= 1;
-  console.log(`[events] moments: ${moments.goal.length} goals, `
+  dlog(`[events] moments: ${moments.goal.length} goals, `
     + `${moments.shot.length} shots, ${moments.corner.length} corners, `
     + `${moments.fk.length} free kicks`
     + ` (${moments.fk.filter(m => m.label.startsWith('★')).length} delivered deep)`);
@@ -1289,7 +1298,7 @@ try {
   }
   goalGlues.sort((a, b) => a.from - b.from);
   if (goalGlues.length)
-    console.log(`[events] ${goalGlues.length} goal(s) flown into the net `
+    dlog(`[events] ${goalGlues.length} goal(s) flown into the net `
       + `(track never finished inside the frame`
       + (nFallback ? `; ${nFallback} anchored on the event — no usable ball track at all` : '')
       + `)`);
@@ -1312,24 +1321,23 @@ try {
   for (const arr of actionsBySlot.values()) arr.sort((p, q) => p.seq - q.seq);
   for (const arr of carryBySlot.values()) arr.sort((p, q) => p.a - q.a);
   const nActions = [...actionsBySlot.values()].reduce((n, a) => n + a.length, 0);
-  console.log('[events]', nActions,
+  dlog('[events]', nActions,
               'possession actions mapped over', possessionSpans.length, 'possessions');
-  if (nTurns) console.log('[events]', nTurns, 'standing-carrier turns'
+  if (nTurns) dlog('[events]', nTurns, 'standing-carrier turns'
     + ' (ballcontrol/idle, angle from ball-in vs ball-out)');
   if (nGhosts) {
-    console.log('[events]', nGhosts, 'ghost touches: the events feed'
+    dlog('[events]', nGhosts, 'ghost touches: the events feed'
       + ' names a player the tracked ball never visited — he runs over, plays'
       + ' it there, runs back (raw shows both feeds verbatim)');
-    // timeline clock (seq axis ≈ 10 fps incl. compressed dead time) + name,
-    // so a suspect moment can be pinned on or cleared of ghost involvement
+    // match clock (as the HUD and moments dropdown show it) + name, so a
+    // suspect moment can be pinned on or cleared of ghost involvement
     for (const [slot, arr] of ghostBySlot)
       for (const g of arr)
-        console.log(`[events]   ghost ~${Math.floor(g.a / FPS / 60)}:`
-          + `${String(Math.floor(g.a / FPS) % 60).padStart(2, '0')}`
+        dlog(`[events]   ghost ${g.mm}`
           + ` ${roster[slot - 1]?.name ?? '?'} (seq ${g.a}-${g.b},`
-          + ` legs ${g.pre}f)`);
+          + ` legs ${g.pre}f/${g.post}f)`);
   }
-  console.log(`[events] ${movingCount} of them at pace `
+  dlog(`[events] ${movingCount} of them at pace `
     + `(>${tierSpeeds.walk} m/s) on a walk/sprint clip — these used to play nothing`);
 } catch (e) { console.warn('dynamic events unavailable:', e); }
 
@@ -2062,7 +2070,7 @@ for (const k in CLIPS) {
     clipOf[k] = doubleStride(c);
     // sanity check: a doubled clip should end in its start pose
     const t0 = clipOf[k].tracks.find(t => t.name === 'left_thigh.quaternion');
-    console.log(`[stride] ${k} (${c.name}) doubled ${c.duration.toFixed(2)}s ->`
+    dlog(`[stride] ${k} (${c.name}) doubled ${c.duration.toFixed(2)}s ->`
       + ` ${clipOf[k].duration.toFixed(2)}s, loop seam err `
       + (t0 ? poseErr(lastKey(t0), firstKey(t0)).toFixed(4) : 'n/a'));
   } else clipOf[k] = c;
@@ -2586,7 +2594,7 @@ const rawBox = document.getElementById('raw');
 rawBox.checked = RAW;
 rawBox.onchange = () => {
   RAW = rawBox.checked;
-  console.log('[raw]', RAW ? 'reconstruction position edits disabled' : 'reconstruction back on');
+  dlog('[raw]', RAW ? 'reconstruction position edits disabled' : 'reconstruction back on');
 };
 let frame = 0, playing = false, speed = 1;
 window.__viewer.frame = () => frame;   // for the __viewer.probe() debug helper
