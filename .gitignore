@@ -8,6 +8,9 @@ public/duckdb-ext/
 # artifacts; the asset pipeline that rebuilds them lives outside this repo.
 matches/
 
+# local clone of the SkillCorner open-data repo (sample matches for testing)
+opendata/
+
 # build output
 dist/
 

@@ -184,6 +184,37 @@ const ACTION_CLIPS = {
   trap_l:   { name: 'trap/idle/135_IB000_accel_left_shallowangle', contact: 0.35, slow: 1.0, travel: 0.74, exitDeg: 143.5 },
   trap_r:   { name: 'trap/idle/135_IB000_accel_right',   contact: 0.35, slow: 1.0, travel: 0.73, exitDeg: -148.5 },
   trap_r90: { name: 'trap/idle/090_IB000_accel_optional', contact: 0.35, slow: 1.0, travel: 0.71, exitDeg: -89.4 },
+  // standing-carrier turns: the ballcontrol/idle family turns WITH the ball
+  // at the feet. GRF clips carry no baked rotation (verified against the
+  // GLB rotation tracks) — the engine rotates the rig through the angle
+  // while the footwork sells it, exactly like the trap-and-turns. The
+  // name's number is the intended magnitude; the SIGN comes per instance
+  // from act.turn (each angle ships in one handedness only, so half the
+  // turns play mirrored footwork — invisible at pitch zoom).
+  // movement/idle _accel: the UPRIGHT turn family (no-ball posture). Every
+  // on-ball clip in the library is authored crouched over the ball, so
+  // between upright idle bookends they read as crouch-down / turn /
+  // stand-up (ballcontrol/idle and movement/dribble _decel both tried and
+  // rejected for exactly that). The ball still swings round via the
+  // contact magnet; the baked step-off reads as stepping toward the pass.
+  bturn_45:  { name: 'movement/idle/045_accel', contact: 0.15, slow: 1.0, travel: 0.1, exitDeg: 45 },
+  bturn_90:  { name: 'movement/idle/090_accel', contact: 0.15, slow: 1.0, travel: 0.1, exitDeg: 90 },
+  bturn_135: { name: 'movement/idle/135_accel', contact: 0.15, slow: 1.0, travel: 0.1, exitDeg: 135 },
+  bturn_180: { name: 'movement/idle/180_accel', contact: 0.15, slow: 1.0, travel: 0.05, exitDeg: 180 },
+  // the one-clip version for the full about-face: turn AND pass in a
+  // single motion — no chain seam. Body starts facing the OLD way (fx is
+  // set to the arrival direction, not the outgoing ball); the travel
+  // machinery rotates through act.turn during the swing and the fold
+  // lands him facing his pass.
+  pass_turn180: { name: 'pass/dribble/180_turn', contact: 0.55, slow: 1.0, travel: 0.3, exitDeg: 180 },
+  shot_turn180: { name: 'shot/walk/180_turn', contact: 0.55, slow: 1.0, travel: 0.3, exitDeg: 180 },
+  highpass_turn180: { name: 'highpass/walk/180_turn', contact: 0.55, slow: 1.0, travel: 0.3, exitDeg: 180 },
+  // lofted shot (chip/lob, or a skied drive): no dedicated high-shot clip
+  // ships, but the lofted SWING is the highpass motion — lean back, scoop.
+  // Keeps shot identity (baseKey strips _loft → red pulse + trail).
+  shot_loft:        { name: 'highpass/idle/000_long', contact: 0.50, slow: 1.0 },
+  shot_loft_walk:   { name: 'highpass/walk/000', contact: 0.32, slow: 1.0, moving: true, speed: 4.13 },
+  shot_loft_sprint: { name: 'highpass/walk/000', contact: 0.32, slow: 1.0, moving: true, speed: 4.13 },
   chest:    { name: 'trap/idle/highballs/000_chest',     contact: 0.55, slow: 1.0 },
   gk_ground:{ name: 'deflect/idle/000_ground_holdball',  contact: 0.60, slow: 1.0 },
   // diving save attempts (ball passes to the side): per GRF root motion,
@@ -238,6 +269,11 @@ const CONTACT_POINT = {
   trap:     { reach: 0.35, y: null },
   trap_l:   { reach: 0.35, y: null },
   trap_r:   { reach: 0.35, y: null },
+  bturn_45:  { reach: 0.35, y: null },   // ball swings round with the turn
+  bturn_90:  { reach: 0.35, y: null },
+  bturn_135: { reach: 0.35, y: null },
+  bturn_180: { reach: 0.35, y: null },
+  pass_turn180: { reach: 0.42, y: null },
   trap_r90: { reach: 0.35, y: null },
   gk_ground:{ reach: 0.45, y: 0.25 },
   gk_knee:  { reach: 0.40, y: 0.55 },
@@ -250,7 +286,7 @@ const CONTACT_POINT = {
 };
 
 // pass_walk / pass_sprint use the same contact point as pass
-const baseKey = k => k.replace(/_(walk|sprint)$/, '');
+const baseKey = k => k.replace(/_(walk|sprint)$/, '').replace(/_(turn180|loft)$/, '');
 for (const k in ACTION_CLIPS)
   if (!CONTACT_POINT[k] && CONTACT_POINT[baseKey(k)])
     CONTACT_POINT[k] = CONTACT_POINT[baseKey(k)];
@@ -369,7 +405,9 @@ const NSLOTS = roster.length + 1;
 const throwsBySlot = new Map();   // slot -> [{seq, x, z}] snap spot on the touchline
 const actionsBySlot = new Map();  // slot -> sorted [{seq, key, release, fx, fz, ...}]
 const possessionSpans = [];       // sorted [{a, b, slot}] — who is on the ball when
+const spansBySlot = new Map();    // slot -> his own spans (filled after the merge)
 const carryBySlot = new Map();    // slot -> sorted [{a, b}] — running with the ball
+const ghostBySlot = new Map();    // slot -> sorted [{a,b,pre,post,x,z}] — events-vs-track ghost touches
 const goalGlues = [];             // sorted [{from,to,...}] — carry scored balls over the line
 try {
   await registerCached('events.csv');
@@ -472,6 +510,11 @@ try {
   const pr = await conn.query(`
     WITH fr AS (SELECT DISTINCT frame_id, seq FROM 'frames.parquet'),
          b  AS (SELECT seq, x, y, z FROM 'frames.parquet' WHERE player_id = 0),
+         -- flight apex in the 1.5 s after each frame: the feed's high_pass
+         -- flag is unreliable (true on 12 m taps, empty on 60 m punts), so
+         -- a lofted ball is detected from the tracked height itself
+         bapex AS (SELECT seq, max(z) OVER (ORDER BY seq
+                     ROWS BETWEEN 1 FOLLOWING AND 15 FOLLOWING) AS apex FROM b),
          -- approach speed at each anchor, for the moving-clip tier. Backward
          -- 3-frame difference, not centred: what decides whether a kick is a
          -- RUNNING kick is the pace the player carried INTO it, and a centred
@@ -494,15 +537,21 @@ try {
            bs.z AS bz_start, br.z AS bz_end,
            br.x AS rx0, br.y AS ry0, br2.x AS rx1, br2.y AS ry1,
            bi.x AS ix0, bi.y AS iy0, bi2.x AS ix1, bi2.y AS iy1,
-           ps.s AS sp_start, pe.s AS sp_end
+           ps.s AS sp_start, pe.s AS sp_end,
+           mp.x AS mpx, mp.y AS mpy,
+           ba.apex AS apex
     FROM ev e
     ASOF JOIN fr s ON s.frame_id >= e.frame_start
     ASOF JOIN fr t ON t.frame_id >= e.frame_end
+    LEFT JOIN (SELECT seq, player_id, x, y FROM 'frames.parquet'
+               WHERE player_id != 0) mp
+      ON mp.seq = t.seq AND mp.player_id = e.player_id
     LEFT JOIN b bs  ON bs.seq  = s.seq
     LEFT JOIN b br  ON br.seq  = t.seq
     LEFT JOIN b br2 ON br2.seq = t.seq + 3
     LEFT JOIN b bi  ON bi.seq  = s.seq - 3
     LEFT JOIN b bi2 ON bi2.seq = s.seq
+    LEFT JOIN bapex ba ON ba.seq = t.seq
     LEFT JOIN sp ps ON ps.seq = s.seq AND ps.player_id = e.player_id
     LEFT JOIN sp pe ON pe.seq = t.seq AND pe.player_id = e.player_id
     ORDER BY s.seq`);
@@ -526,13 +575,47 @@ try {
     const t = s > tierSpeeds.sprint ? 'sprint' : 'walk';
     return ACTION_CLIPS[`${key}_${t}`] ? `${key}_${t}` : key;
   };
-  let movingCount = 0;
+  let movingCount = 0, nGhosts = 0, nTurns = 0;
+  const lastTouchBySlot = new Map();   // per slot: end seq of his previous possession
   const gkCatches = [];            // keeper receptions, checked for spills below
   for (const raw of pr.toArray().map(x => x.toJSON())) {
     const slot = slotByPid.get(Number(raw.player_id));
     if (slot === undefined) continue;
     const seqS = Number(raw.seq_start), seqE = Number(raw.seq_end);
     possessionSpans.push({ a: seqS, b: Math.max(seqS, seqE), slot });
+    const prevTouchEnd = lastTouchBySlot.get(slot) ?? -1e9;
+    lastTouchBySlot.set(slot, Math.max(seqS, seqE));
+    // ---- ghost touches: events say he plays the ball, the track disagrees ----
+    // In camera-blind stretches the events model still logs the possession
+    // (usually fully_extrapolated, its ends unmatched to the ball) while the
+    // tracking model's ball guess sits many metres away — rendering both
+    // verbatim mimes a kick at empty grass. Trust the event: the named
+    // player RUNS to the tracked ball, plays his touch there, and runs
+    // back. Legs are sized to a run (~6 m/s) so nobody teleports; raw mode
+    // keeps both feeds verbatim.
+    if (raw.mpx != null && raw.rx0 != null) {
+      const gd = Math.hypot(Number(raw.rx0) - Number(raw.mpx),
+                            Number(raw.ry0) - Number(raw.mpy));
+      if (gd > 6) {
+        const bwx = Number(raw.rx0) * SCALE, bwz = -Number(raw.ry0) * SCALE;
+        const pwx = Number(raw.mpx) * SCALE, pwz = -Number(raw.mpy) * SCALE;
+        const l = Math.hypot(pwx - bwx, pwz - bwz) || 1;
+        // the run OUT has a deadline — he must reach the ball before the
+        // kick — so it paces at ~6 m/s average. The run BACK has none:
+        // nothing awaits him there but his own idle track, and sprinting
+        // home at 7.5 m/s after a routine clearance reads wrong (Andy).
+        // The return is a jog: ~3.5 m/s average, trapezoid cruise ~4.3.
+        const legIn  = Math.round(Math.min(60, Math.max(12, gd / 6 * FPS)));
+        const legOut = Math.round(Math.min(85, Math.max(15, gd / 3.5 * FPS)));
+        if (!ghostBySlot.has(slot)) ghostBySlot.set(slot, []);
+        ghostBySlot.get(slot).push({
+          a: seqS, b: Math.max(seqS, seqE), pre: legIn, post: legOut,
+          // stand a boot's length on his own side of the ball
+          x: bwx + (pwx - bwx) / l * 0.35,
+          z: bwz + (pwz - bwz) / l * 0.35 });
+        nGhosts++;
+      }
+    }
     if (tru(raw.carry) && seqE > seqS) {
       if (!carryBySlot.has(slot)) carryBySlot.set(slot, []);
       carryBySlot.get(slot).push({ a: seqS, b: seqE });
@@ -543,6 +626,7 @@ try {
     };
     // release: the ball leaves the player at frame_end. An ASOF anchor that
     // drifted >2 s fell in compressed dead time — skip it.
+    let relAct = null;      // the pushed release act — a scheduled turn may retier it
     if (Number(raw.fid_end) - Number(raw.frame_end) <= 20) {
       let key = null;
       if (tru(raw.hand_pass)) key = 'gkthrow';
@@ -550,22 +634,98 @@ try {
       // header (each player in an aerial duel has its own possession event)
       else if (tru(raw.is_header))
         key = (Number(raw.bz_end) || 0) > 1.9 ? 'header_jump' : 'header';
-      else if (raw.end_type === 'shot') key = 'shot';
+      else if (raw.end_type === 'shot') {
+        // same apex test as lofted passes: a driven strike tops out around
+        // the bar (~2.4 m); a chip, lob, or skied effort arcs well above it
+        key = Number(raw.apex) > 3 ? 'shot_loft' : 'shot';
+        if (key === 'shot_loft')
+          console.log(`[events] lofted shot ~${Math.floor(seqE / FPS / 60)}:`
+            + `${String(Math.floor(seqE / FPS) % 60).padStart(2, '0')} `
+            + `${roster[slot - 1]?.name ?? ''} (apex ${Number(raw.apex).toFixed(1)} m)`);
+      }
       else if (raw.end_type === 'clearance' || tru(raw.high_pass)) key = 'highpass';
+      // lofted long balls the flag misses: the tracked flight arcs metres
+      // into the air within 1.5 s of the release — a ground pass never
+      // clears ~1 m
+      else if (raw.end_type === 'pass' && Number(raw.apex) > 3) key = 'highpass';
       else if (raw.end_type === 'pass') key = 'pass';
       if (key) {
         const d = (raw.rx1 != null && raw.rx0 != null)
           ? wdir(raw.rx1 - raw.rx0, raw.ry1 - raw.ry0) : null;
         const v = variant(key, raw.sp_end);
         if (v !== key) movingCount++;
-        push({ seq: seqE, key: v, release: true, sp: Number(raw.sp_end) || 0,
-               fx: d ? d.x : 0, fz: d ? d.z : 0 });
+        relAct = { seq: seqE, key: v, release: true, sp: Number(raw.sp_end) || 0,
+                   fx: d ? d.x : 0, fz: d ? d.z : 0 };
+        push(relAct);
+      }
+    }
+    // ---- standing-carrier turns ----
+    // A player who receives, stands, and plays out a different way TURNS
+    // on the ball — previously a bare yaw swivel (the naff half-turn).
+    // Schedule a ballcontrol/idle turn one-shot, sized by the angle
+    // between the ball's arrival direction and its departure direction,
+    // ending shortly before the release so the sequence reads control →
+    // turn → pass. Only truly stationary possessions qualify: the facing
+    // estimate (he holds the reception facing between touches) is only
+    // trustworthy when he never moved. Short possessions keep the
+    // existing trap-and-turn path.
+    if (!gkSlots.has(slot) && seqE - seqS > 12
+        && !(Number(raw.sp_start) > 2) && !(Number(raw.sp_end) > 2)) {
+      const din = (raw.ix0 != null && raw.ix1 != null)
+        ? wdir(raw.ix0 - raw.ix1, raw.iy0 - raw.iy1) : null;  // faces arrival
+      const out = (raw.rx0 != null && raw.rx1 != null)
+        ? wdir(raw.rx1 - raw.rx0, raw.ry1 - raw.ry0) : null;  // departure
+      if (din && out) {
+        const dot = din.x * out.x + din.z * out.z;
+        const cross = din.x * out.z - din.z * out.x;   // <0 = turning left
+        const mag = Math.acos(Math.max(-1, Math.min(1, dot))) * 180 / Math.PI;
+        if (mag > 40) {
+          const bucket = mag < 67.5 ? 45 : mag < 112.5 ? 90
+                       : mag < 157.5 ? 135 : 180;
+          // TIMING: real players turn right after the touch settles, then
+          // wait facing their pass — not at the last moment (Andy: "they
+          // turn and then wait before passing"). The turn anchors just
+          // after the reception; only when the release follows on its
+          // heels does it fuse with the kick.
+          if (bucket === 180 && relAct && seqE - seqS <= 18
+              && ACTION_CLIPS[`${relAct.key}_turn180`]) {
+            // quick about-face strike: ONE clip does the turn AND the kick
+            // (pass/dribble/180_turn, shot/walk/180_turn,
+            // highpass/walk/180_turn) — no chain seam at all. The act
+            // becomes the angled strike: body starts at the arrival facing
+            // and the travel machinery rotates it through the swing.
+            relAct.key = `${relAct.key}_turn180`;
+            relAct.turn = cross < 0 ? 180 : -180;
+            relAct.fx = din.x; relAct.fz = din.z;
+          } else {
+            const tseq = Math.max(seqS + 4, Math.min(seqS + 8, seqE - 6));
+            push({ seq: tseq, key: `bturn_${bucket}`,
+                   release: false, sp: 0,
+                   turn: cross < 0 ? bucket : -bucket, // left = positive, as trap_l
+                   fx: din.x, fz: din.z });            // hold pre-turn facing; the fold turns him
+            // GRF chaining: the '_accel' turn exits at pace, so a release
+            // following straight after must be the walk-tier kick (an
+            // idle-incoming clip after a pace-outgoing clip is the
+            // forbidden transition). A turn followed by a WAIT settles to
+            // idle first, and the standing kick is then the right chain.
+            if (relAct && seqE - tseq <= 12
+                && ACTION_CLIPS[`${relAct.key}_walk`])
+              relAct.key = `${relAct.key}_walk`;
+          }
+          nTurns++;
+        }
       }
     }
     // first touch: cushion the ball facing where it came from. one_touch
     // possessions have no separate touch — the release clip is the touch
     if (!tru(raw.one_touch) && RECEPTIONS.has(raw.start_type)
         && Number(raw.fid_start) - Number(raw.frame_start) <= 20) {
+      // double-touch chatter: a touch, a bobble, and the regain inside
+      // ~0.8 s log as two possessions and re-trigger the trap one-shot —
+      // the restart is the visible clunk. One trap is plenty; the
+      // possession-span bridge below keeps the ball at the feet through
+      // the same gap. Keepers keep their rule: always play the catch.
+      if (!gkSlots.has(slot) && seqS - prevTouchEnd < 8) continue;
       const z = Number(raw.bz_start) || 0;
       const d = (raw.ix0 != null && raw.ix1 != null)
         ? wdir(raw.ix0 - raw.ix1, raw.iy0 - raw.iy1) : null;
@@ -579,10 +739,14 @@ try {
         // half-turn reception: turn = incoming pass flight vs outgoing release
         // flight, the only two ball segments the track measures well
         // (post-touch drift is optical noise and classified 85% of receptions
-        // as turns). Long possessions keep the plain trap: their turn happens
-        // later, mid-carry
+        // as turns). ONLY a one-breath possession (receive-turn-release
+        // inside ~1.2 s) turns during the trap — the turn-traps are _accel
+        // clips that exit at pace, so a possession with any standing time
+        // after them lands in the accel→idle seam (trap_r → idle → pass was
+        // the 00:57 clunk). Anything longer takes a plain trap facing the
+        // arrival and turns near the RELEASE via the carrier-turn scheduler.
         if (key === 'trap' && d && raw.rx0 != null && raw.rx1 != null
-            && seqE - seqS <= 25) {
+            && seqE - seqS <= 12) {
           const o = wdir(raw.rx1 - raw.rx0, raw.ry1 - raw.ry0);
           if (o) {
             const dot = d.x * o.x + d.z * o.z;
@@ -598,6 +762,22 @@ try {
       // turn on the spot
       const v = variant(key, raw.sp_start);
       if (v !== key) movingCount++;
+      // an in-stride reception gets NO standing one-shot: a planted-foot
+      // touch clip (the trap holds one leg raised its whole second) on a
+      // moving body glides with the track, and the render-side gates can
+      // only cut it after a visible beat. sp_start is the tracked speed at
+      // the reception frame itself — no EMA lag. The run cycle plus the
+      // contact magnet read the touch fine; keepers keep their catches,
+      // travel clips carry their own motion.
+      const spec0 = ACTION_CLIPS[v];
+      if (v === key && !gkSlots.has(slot) && !spec0.moving && !spec0.travel
+          && Number(raw.sp_start) > 2) continue;
+      // a reception that flows into a carry gets no moving-trap one-shot
+      // either: the shipped moving traps ('..._decel') brake to a stop by
+      // design, so their baked stride fights a player who takes the touch
+      // and keeps going — the planted pose glides until the dribble cycle
+      // takes over. The carry locomotion + contact magnet read the touch.
+      if (spec0.moving && tru(raw.carry)) continue;
       const act = { seq: seqS, key: v, release: false, sp: Number(raw.sp_start) || 0,
                     fx: d ? d.x : 0, fz: d ? d.z : 0 };
       push(act);
@@ -809,9 +989,14 @@ try {
            SELECT frame_start, minute_start, second_start, player_name,
                   team_shortname AS team, end_type,
                   lower(CAST(lead_to_goal AS VARCHAR)) AS ltg,
-                  coalesce(game_interruption_before, '') AS gib
+                  coalesce(game_interruption_before, '') AS gib,
+                  x_start,
+                  LEAD(x_start)        OVER w AS next_x,
+                  LEAD(team_shortname) OVER w AS next_team,
+                  LEAD(frame_start)    OVER w AS next_fs
            FROM read_csv_auto('events.csv')
-           WHERE event_type = 'player_possession')
+           WHERE event_type = 'player_possession'
+           WINDOW w AS (ORDER BY frame_start))
     SELECT e.*, f.seq AS seq FROM ev e
     ASOF JOIN fr f ON f.frame_id >= e.frame_start
     WHERE e.end_type = 'shot' OR e.gib LIKE 'corner%' OR e.gib LIKE 'free_kick%'
@@ -835,8 +1020,33 @@ try {
       ? (team === match.home_name ? match.away_name : match.home_name) : team;
     if (r.gib.startsWith('corner'))
       moments.corner.push({ seq, label: `${mm}  ${teamTag(taker)}`, pre: 50 });
-    else if (r.gib.startsWith('free_kick'))
-      moments.fk.push({ seq, label: `${mm}  ${teamTag(taker)}`, pre: 50 });
+    else if (r.gib.startsWith('free_kick')) {
+      // ★ marks the free kicks worth a look. The kick itself never
+      // registers as a possession — this row is the first touch AFTER it
+      // (start_type free_kick_reception / _interception), so its x_start
+      // is where the ball ARRIVED, in coordinates normalized to this
+      // row's team's direction of play (positive x = the goal they
+      // attack; every shot in the feed ends at positive x). Star the
+      // kicks whose delivery arrives within ~30 m of the taker's target
+      // goal: a teammate's reception deep in their attacking end, or an
+      // opponent's interception deep in their own defensive end (same
+      // spot, read from the other side). A quick short kick still earns
+      // the star when the SECOND ball (the LEAD row) arrives that deep
+      // within ~15 s — and a shot straight from the restart always does.
+      // Quick free kicks tapped back to the keeper (the common case: GK
+      // "free_kick_reception" at x ≈ −40) stay unmarked.
+      const DEEP = match.pitch_length / 2 - 30;
+      const arrOwn = v => v != null && Number(v) >  DEEP;  // in that team's frame
+      const arrOpp = v => v != null && Number(v) < -DEEP;  // in the opponent's
+      const hot = r.gib.endsWith('_against')
+        ? arrOpp(r.x_start)
+        : arrOwn(r.x_start) || r.end_type === 'shot'
+          || (r.next_fs != null
+              && Number(r.next_fs) - Number(r.frame_start) < 150  // ~15 s at 10 fps
+              && (r.next_team === r.team ? arrOwn(r.next_x) : arrOpp(r.next_x)));
+      moments.fk.push({ seq, label: `${hot ? '★ ' : ''}${mm}  ${teamTag(taker)}`,
+                        pre: 50 });
+    }
   }
   // ---- goals the shot-chain can't see (own goals) ----
   // The feed has no own-goal flag, and lead_to_goal tags only the scoring
@@ -921,7 +1131,8 @@ try {
     }
   }
   for (const [key, title] of [['goal', 'Goals'], ['shot', 'Shots'],
-                              ['corner', 'Corners'], ['fk', 'Free kicks']]) {
+                              ['corner', 'Corners'],
+                              ['fk', 'Free kicks · ★ delivered deep']]) {
     if (!moments[key].length) continue;
     const og = document.createElement('optgroup');
     og.label = title;
@@ -936,7 +1147,8 @@ try {
   jumpEl.hidden = jumpEl.children.length <= 1;
   console.log(`[events] moments: ${moments.goal.length} goals, `
     + `${moments.shot.length} shots, ${moments.corner.length} corners, `
-    + `${moments.fk.length} free kicks`);
+    + `${moments.fk.length} free kicks`
+    + ` (${moments.fk.filter(m => m.label.startsWith('★')).length} delivered deep)`);
 
   // ---- goal-line glue: a scored ball must finish over the line ----
   // The optical track often loses the ball at the net: some goals stall
@@ -1029,13 +1241,18 @@ try {
                && Math.abs(xe) <= LINE && Math.abs(ye) <= match.pitch_width / 2 + 2) {
       // Event-anchored fallback: the tracked flight is unusable (broadcast
       // cut away, extrapolated ball is fiction). The event row still knows
-      // where the strike happened — the scorer's track is back-filled from
-      // the event, so his rig stands there — and which goal he attacks. The
-      // ball arcs to his feet (entry trace in the render loop), sits through
-      // a short wind-up, then flies in. Raw mode shows the fiction verbatim.
-      start = { seq: gseq, x: xe, y: ye, z: 0.2, evAnchored: true };
+      // where the strike happened — but in coordinates NORMALIZED to the
+      // shooter's direction of play (the whole events feed is: every shot
+      // ends at positive x). side maps them back onto the pitch — a 180°
+      // rotation, so BOTH axes flip for a right-to-left attack (verified
+      // against interception pairs seen from both teams' frames). The
+      // scorer's track is back-filled from the event, so his rig stands
+      // there; the ball arcs to his feet (entry trace in the render loop),
+      // sits through a short wind-up, then flies in. Raw mode shows the
+      // fiction verbatim.
       side = aside === 'right_to_left' ? -1 : 1;
-      restYP = Math.max(-3.2, Math.min(3.2, ye));
+      start = { seq: gseq, x: side * xe, y: side * ye, z: 0.2, evAnchored: true };
+      restYP = Math.max(-3.2, Math.min(3.2, side * ye));
       kick = gseq;
       from = Math.max(0, gseq - 8);   // ball waits at his feet through the wind-up
       nFallback++;
@@ -1078,11 +1295,40 @@ try {
       + `)`);
 
   possessionSpans.sort((p, q) => p.a - q.a);
+  // bridge micro-gaps: a touch, a few-frame bobble, and the regain read as
+  // ONE controlled possession to the eye — holding the leash across the gap
+  // stops the ball popping out and snapping back between the two spans
+  for (let i = possessionSpans.length - 1; i > 0; i--) {
+    const a = possessionSpans[i - 1], b = possessionSpans[i];
+    if (a.slot === b.slot && b.a - a.b <= 5) {
+      a.b = Math.max(a.b, b.b);
+      possessionSpans.splice(i, 1);
+    }
+  }
+  for (const sp of possessionSpans) {
+    if (!spansBySlot.has(sp.slot)) spansBySlot.set(sp.slot, []);
+    spansBySlot.get(sp.slot).push(sp);
+  }
   for (const arr of actionsBySlot.values()) arr.sort((p, q) => p.seq - q.seq);
   for (const arr of carryBySlot.values()) arr.sort((p, q) => p.a - q.a);
   const nActions = [...actionsBySlot.values()].reduce((n, a) => n + a.length, 0);
   console.log('[events]', nActions,
               'possession actions mapped over', possessionSpans.length, 'possessions');
+  if (nTurns) console.log('[events]', nTurns, 'standing-carrier turns'
+    + ' (ballcontrol/idle, angle from ball-in vs ball-out)');
+  if (nGhosts) {
+    console.log('[events]', nGhosts, 'ghost touches: the events feed'
+      + ' names a player the tracked ball never visited — he runs over, plays'
+      + ' it there, runs back (raw shows both feeds verbatim)');
+    // timeline clock (seq axis ≈ 10 fps incl. compressed dead time) + name,
+    // so a suspect moment can be pinned on or cleared of ghost involvement
+    for (const [slot, arr] of ghostBySlot)
+      for (const g of arr)
+        console.log(`[events]   ghost ~${Math.floor(g.a / FPS / 60)}:`
+          + `${String(Math.floor(g.a / FPS) % 60).padStart(2, '0')}`
+          + ` ${roster[slot - 1]?.name ?? '?'} (seq ${g.a}-${g.b},`
+          + ` legs ${g.pre}f)`);
+  }
   console.log(`[events] ${movingCount} of them at pace `
     + `(>${tierSpeeds.walk} m/s) on a walk/sprint clip — these used to play nothing`);
 } catch (e) { console.warn('dynamic events unavailable:', e); }
@@ -1237,7 +1483,28 @@ function fit() {
 }
 fit(); addEventListener('resize', fit);
 window.__viewer = { scene, camera, controls, throwsBySlot, slotByPid,
-                    actionsBySlot, possessionSpans };
+                    actionsBySlot, possessionSpans, ghostBySlot };
+// animation-state probe: __viewer.probe(playerId) — what is this rig doing
+// RIGHT NOW (clip, playback rate, smoothed pace, active one-shot)? Fill in
+// players/frame getters where they exist; wired fully once players build.
+window.__viewer.probe = pid => {
+  const v = window.__viewer;
+  const slot = v.slotByPid.get(pid);
+  const pl = v.players?.[slot - 1];
+  if (!pl) return { slot, error: 'players not wired yet' };
+  const f = v.frame?.() ?? null;
+  const acts = v.actionsBySlot.get(slot) || [];
+  const act = f == null ? null
+    : acts.find(a => f >= a.seq - a.pre && f <= a.seq + a.post) || null;
+  return { slot, frame: f, clip: pl.clipKey,
+           rate: pl.action?.timeScale ?? null,
+           actionTime: pl.action?.time ?? null,
+           ema: +pl.ema.toFixed(2), vx: +pl.vx.toFixed(2), vz: +pl.vz.toFixed(2),
+           oneShot: act ? { key: act.key, seq: act.seq, pre: act.pre,
+                            post: act.post, release: act.release } : null,
+           ghost: (v.ghostBySlot.get(slot) || []).some(g =>
+             f != null && f >= g.a - g.pre && f <= g.b + g.post) };
+};
 
 // arrow keys / WASD pan camera + target across the pitch (camera-relative)
 const keys = new Set();
@@ -1828,6 +2095,17 @@ for (const [slot, arr] of actionsBySlot) {
     a.post = Math.round((1 - spec.contact) * a.dur * a.slow * FPS) + 2;
     // fumbled catch: cut right after contact — hands close on nothing
     if (a.fumble) a.post = Math.min(a.post, 3);
+    // moving clips must never outlive their baked frames: the +2 margin
+    // below pushes the window past the clip's end, where clampWhenFinished
+    // freezes the final pose while the body sprints on — a sub-second
+    // frozen "hold" after every sprinting pass (pass_sprint @00:42:
+    // content exhausted ~2 frames after contact, window ran to +4). End
+    // the window with the content; the crossfade to locomotion takes it
+    // from the follow-through. Standing clips keep the margin — they are
+    // pinned, so a clamped tail cannot glide.
+    if (spec.moving)
+      a.post = Math.min(a.post,
+        Math.max(1, Math.round(a.dur * a.slow * FPS) - a.pre - 1));
     MAX_PRE = Math.max(MAX_PRE, a.pre);
     // diving save: hold the prone pose until the recovery scoop
     if (a.postHold) a.post = Math.max(a.post, Math.min(a.postHold, 35));
@@ -1984,6 +2262,40 @@ const guessTex = iconTexture(g => {
 let namesOn = false;
 const namesBox = document.getElementById('names');
 namesBox.onchange = () => { namesOn = namesBox.checked; };
+// 'clips' debug overlay (press C): live clip key + playback rate + smoothed
+// pace above every head — naming WHICH animation is acting up beats guessing
+// from the pose. Sprite canvases redraw only when their text changes.
+let clipsOn = false;
+addEventListener('keydown', e => {
+  if (e.key.toLowerCase() === 'c' && !e.metaKey && !e.ctrlKey && !e.altKey
+      && !/INPUT|SELECT|BUTTON/.test(e.target.tagName))
+    clipsOn = !clipsOn;
+});
+function makeClipSprite() {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 80;
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: t, transparent: true, opacity: 0.95, depthWrite: false }));
+  s.center.set(0.5, -4.6);   // stacked clear above the icons and name pill
+  s.position.y = 1.9;
+  s.scale.set(1.5, 0.25, 1);
+  return s;
+}
+function drawClipSprite(s, label) {
+  const c = s.material.map.image;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, c.width, c.height);
+  g.font = '700 44px ui-monospace, Menlo, monospace';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  const w = Math.min(500, g.measureText(label).width + 30);
+  g.fillStyle = 'rgba(10,14,20,0.85)';
+  g.beginPath(); g.roundRect(256 - w / 2, 8, w, 64, 12); g.fill();
+  g.fillStyle = '#9ef7d0';
+  g.fillText(label, 256, 40, w - 20);
+  s.material.map.needsUpdate = true;
+}
 // Same pill as the HUD team name, in kit colour, so the label shows which
 // side without being read — plain outlined text left that to the shirt,
 // which is hardest to see at pitch zoom.
@@ -2093,7 +2405,7 @@ function applyKits() {
   }
 }
 
-const players = roster.map((p) => {
+const players = roster.map((p, pIdx) => {
   // a plain clone would leave the skinned mesh bound to the original bones
   const model = SkeletonUtils.clone(clipsGlb.scene);
   const mats = [], kitMats = [];
@@ -2120,6 +2432,7 @@ const players = roster.map((p) => {
   const icoTracked = makeIcon(trackedTex), icoGuess = makeIcon(guessTex);
   rig.add(icoTracked, icoGuess);
   return { rig, mixer, action, bones, icoTracked, icoGuess, clipKey: 'idle',
+           slot: pIdx + 1,
            yaw: 0, ema: 0, vx: 0, vz: 0, ox: 0, oz: 0, pendingTurn: 0, switchedAt: 0,
            gk: p.gk, retreat: false, turned: false,
            mats, kitMats, teamId: p.team_id, number: p.number, name: p.name,
@@ -2209,6 +2522,27 @@ function showPlayer(pl, det, dt) {
     const ns = Math.max(1, dist / 50);
     pl.nameSprite.scale.set(1.15 * ns, 0.29 * ns, 1);
   } else if (pl.nameSprite) pl.nameSprite.visible = false;
+  if (clipsOn) {
+    // one-shot window readout: k = the act's anchor frame, d = frames since
+    // contact, w = its pre/post window. Successive acts show a changing k;
+    // a single act cannot outlive d > +post.
+    // list EVERY covering window: overlapping acts are exactly the
+    // interesting case (the render plays the later one — last match wins)
+    let os = '';
+    const oacts = actionsBySlot.get(pl.slot);
+    if (oacts) for (const a2 of oacts) {
+      if (a2.seq - a2.pre > frame) break;
+      if (frame <= a2.seq + a2.post)
+        os += ` ${a2.key}·k${a2.seq} d${Math.round(frame - a2.seq)} w-${a2.pre}/+${a2.post}`;
+    }
+    const label = `${pl.clipKey ?? '—'} ×${(pl.action?.timeScale ?? 0).toFixed(2)}`
+                + ` v${pl.ema.toFixed(1)}${os}`;
+    if (!pl.clipSprite) { pl.clipSprite = makeClipSprite(); pl.rig.add(pl.clipSprite); }
+    if (label !== pl.clipLabel) { pl.clipLabel = label; drawClipSprite(pl.clipSprite, label); }
+    pl.clipSprite.visible = true;
+    const cs = Math.max(1, dist / 50);
+    pl.clipSprite.scale.set(1.5 * cs, 0.25 * cs, 1);
+  } else if (pl.clipSprite) pl.clipSprite.visible = false;
 }
 function hidePlayer(pl) {
   pl.rig.visible = false;
@@ -2225,7 +2559,7 @@ function setClipInstant(pl, key) {
   pl.clipKey = key;
 }
 
-function setClip(pl, key, rate) {
+function setClip(pl, key, rate, fade = 0.18) {
   if (pl.clipKey !== key) {
     const next = pl.mixer.clipAction(clipOf[key]);
     if (key === 'throw') {           // one throw, hold the final pose
@@ -2233,7 +2567,7 @@ function setClip(pl, key, rate) {
       next.clampWhenFinished = true;
     }
     next.reset().play();
-    pl.action.crossFadeTo(next, 0.18, false);
+    pl.action.crossFadeTo(next, fade, false);
     pl.action = next; pl.clipKey = key;
   }
   pl.action.timeScale = rate;
@@ -2255,6 +2589,7 @@ rawBox.onchange = () => {
   console.log('[raw]', RAW ? 'reconstruction position edits disabled' : 'reconstruction back on');
 };
 let frame = 0, playing = false, speed = 1;
+window.__viewer.frame = () => frame;   // for the __viewer.probe() debug helper
 let justSought = false;   // frame was set by scrub/jump, not playback
 const playBtn = document.getElementById('play');
 const scrub = document.getElementById('scrub');
@@ -2412,7 +2747,51 @@ renderer.setAnimationLoop(() => {
 
     showPlayer(pl, win.det[i0 * NSLOTS + slot], dt);
     const w0 = toWorld(p0.x, p0.y), w1 = toWorld(p1.x, p1.y);
-    const x = w0.x + (w1.x - w0.x) * k, z = w0.z + (w1.z - w0.z) * k;
+    let x = w0.x + (w1.x - w0.x) * k, z = w0.z + (w1.z - w0.z) * k;
+    // ghost touch: the events feed puts this player's touch where his track
+    // never goes. Blend him out to the stored ball-side spot over the run-in
+    // leg, hold him there through the possession, blend back over the
+    // run-back leg. Mutating x/z here means every downstream consumer —
+    // action pins, offsets, the ball leash — sees the moved man; the eased
+    // weight is a pure function of the timeline, so scrubbing replays it.
+    const gts = ghostBySlot.get(slot);
+    let gAt = null, gw = 0, gvx = 0, gvz = 0;
+    if (gts && !RAW) {
+      for (const g of gts) {
+        if (g.a - g.pre > f0) break;
+        if (f0 <= g.b + g.post) { gAt = g; break; }
+      }
+      if (gAt) {
+        // trapezoidal legs: brief accel (~0.8 s), constant cruise, brief
+        // brake. A run reads as a run only at settled pace — the smoothstep
+        // this replaced swelled to ~1.5× mid-leg and never held a speed,
+        // which read subtly wrong even when you couldn't name it.
+        const legS = (t, r) => {
+          const c = Math.min(Math.max(t, 0), 1);
+          const area = c < r ? c * c / (2 * r)
+                     : c <= 1 - r ? c - r / 2
+                     : 1 - r - (1 - c) * (1 - c) / (2 * r);
+          return area / (1 - r);
+        };
+        const ease = f => {
+          if (f < gAt.a)  return legS((f - (gAt.a - gAt.pre)) / gAt.pre,
+                                      Math.min(8, gAt.pre / 4) / gAt.pre);
+          if (f <= gAt.b) return 1;
+          return 1 - legS((f - gAt.b) / gAt.post,
+                          Math.min(8, gAt.post / 4) / gAt.post);
+        };
+        gw = ease(frame);
+        if (gw > 0) {
+          // synthetic pace: the run legs must read as running, so the
+          // locomotion ladder below is fed the blend's own velocity
+          const dg = gw - ease(frame - 1);
+          gvx = (gAt.x - x) * dg * FPS;
+          gvz = (gAt.z - z) * dg * FPS;
+          x += (gAt.x - x) * gw;
+          z += (gAt.z - z) * gw;
+        } else gAt = null;
+      }
+    }
     // post-action catch-up: an action one-shot pins the feet while the
     // tracked position walks on; afterwards close the gap at a jog rate in
     // the run cycle instead of sliding the pose or teleporting
@@ -2427,6 +2806,10 @@ renderer.setAnimationLoop(() => {
     // EMA the velocity vector, not just speed: raw 10 fps deltas flick the
     // heading every frame, which reads as jitter on stationary players
     const vw = toWorld(p0.vx, p0.vy);
+    // a ghost touch runs on its own legs: the tracked velocity belongs to
+    // the spot he is NOT at, so the blend's velocity replaces it (zero
+    // during the hold — he stands over the ball and plays it)
+    if (gAt) { vw.x = gvx; vw.z = gvz; }
     pl.vx += (vw.x - pl.vx) * 0.15;
     pl.vz += (vw.z - pl.vz) * 0.15;
     const sp = Math.hypot(pl.vx, pl.vz);
@@ -2512,10 +2895,32 @@ renderer.setAnimationLoop(() => {
       // than a little slide.
       if (act && !ACTION_CLIPS[act.key].moving
           && !act.key.startsWith('gk') && pl.ema > 2.5) act = null;
-      // a turn clip just finished: fold its baked rotation into the rig yaw
-      // as the pose crossfades back, else the body visibly un-turns and
-      // re-turns
-      if (!act && pl.pendingTurn) {
+      // the EMA gate above lags: a receiver taking the touch in stride sits
+      // under 2.5 m/s smoothed while his track streams on, and the standing
+      // trap — one leg planted, one raised, its whole ~1 s — glides with
+      // him (verbatim in raw; pin-and-walk-off in normal mode). Distance is
+      // the honest gate: once the track has left the window-start spot by
+      // more than a stride, a planted-foot touch clip yields to the run
+      // cycle. Releases keep their pin — cutting a kick's follow-through
+      // mid-swing reads worse than the drift it hides — and travel clips
+      // (trap-and-turns) carry their own baked motion.
+      if (act && !act.release && !ACTION_CLIPS[act.key].moving
+          && !ACTION_CLIPS[act.key].travel && !act.key.startsWith('gk')) {
+        const af = act.seq - act.pre - win.start;
+        if (af >= 0 && af <= win.end - win.start) {
+          const ap = at(af, slot);
+          if (!isNaN(ap.x)) {
+            const aw = toWorld(ap.x, ap.y);
+            if (Math.hypot(x - aw.x, z - aw.z) > 1.2) act = null;
+          }
+        }
+      }
+      // a turn clip just finished: fold its rotation into the rig yaw as
+      // the pose crossfades back, else the body visibly un-turns and
+      // re-turns. Folded also when a NON-turn act follows immediately (a
+      // carrier turn flowing straight into the pass) — waiting for an
+      // act-free frame would let the pass clip start at the pre-turn yaw.
+      if (pl.pendingTurn && (!act || !ACTION_CLIPS[act.key].travel)) {
         pl.yaw += pl.pendingTurn * Math.PI / 180;
         pl.rig.rotation.y = pl.yaw;
         pl.pendingTurn = 0;
@@ -2534,7 +2939,10 @@ renderer.setAnimationLoop(() => {
         if (!RAW && !spec.moving) {
           const af = act.seq - act.pre - win.start;
           let ax = x, az = z;
-          if (af >= 0 && af <= win.end - win.start) {
+          // ghost touch: the tracked anchor is the spot he is NOT at — pin
+          // to the blended position instead (ox/oz then stays 0, so the
+          // run-back leg, not the generic walk-off, brings him home)
+          if (!gAt && af >= 0 && af <= win.end - win.start) {
             const ap = at(af, slot);
             if (!isNaN(ap.x)) { const aw = toWorld(ap.x, ap.y); ax = aw.x; az = aw.z; }
           }
@@ -2547,7 +2955,7 @@ renderer.setAnimationLoop(() => {
             const s = u * u * (3 - 2 * u);
             ax += (x - ax) * s;
             az += (z - az) * s;
-            pl.pendingTurn = spec.exitDeg;
+            pl.pendingTurn = act.turn ?? spec.exitDeg;   // signed per instance
           }
           pl.rig.position.set(ax, 0, az);
           pl.ox = ax - x; pl.oz = az - z;
@@ -2696,6 +3104,22 @@ renderer.setAnimationLoop(() => {
       const mix = THREE.MathUtils.clamp((pl.ema - 0.25) / 0.4, 0, 1);
       tx = (bx / bl) * (1 - mix) + (pl.vx / vl) * mix;
       tz = (bz / bl) * (1 - mix) + (pl.vz / vl) * mix;
+      // The man ON the ball is the exception: the ball sits at his feet,
+      // so "face the ball" degenerates into chasing leash jitter, and his
+      // near-zero velocity is noise too — the yaw hunts, which reads as a
+      // shuffled half-turn around every touch. A near-stationary carrier
+      // simply HOLDS his facing between touches: the touch one-shots steer
+      // the body at the touches, where a turn is visually motivated.
+      // (Steering him toward the upcoming pass early was tried and read as
+      // theatrical — a full square-up, then a full swing back out: two
+      // half-turns totalling ~360°.)
+      if (pl.ema < 1.5) {
+        const mySpans = spansBySlot.get(slot);
+        if (mySpans) for (const sp2 of mySpans) {
+          if (sp2.a > f0) break;
+          if (f0 <= sp2.b + 4) { tx = 0; tz = 0; break; }   // hold facing
+        }
+      }
     }
     // 'back' is the jog clip at negative rate, so jog<->back flips are a
     // sign change, never a crossfade
@@ -2711,12 +3135,18 @@ renderer.setAnimationLoop(() => {
       : finalKey === 'idle' ? 1
       : finalKey === 'jog' ? THREE.MathUtils.clamp(pl.ema / CLIPS.jog.speed, JOG_MIN_RATE, 1.25)
       : THREE.MathUtils.clamp(pl.ema / CLIPS.sprint.speed, 0.8, 1.4);
-    setClip(pl, finalKey, rate);
-    const target = Math.atan2(tx, tz);
-    let d = target - pl.yaw;
-    while (d > Math.PI) d -= 2 * Math.PI;
-    while (d < -Math.PI) d += 2 * Math.PI;
-    pl.yaw += d * Math.min(dt * 8, 1);
+    // exiting a moving one-shot (a sprinting kick's follow-through): fade
+    // out fast — the outgoing pose is mid-action, and lingering in the
+    // blend reads as the kick being held
+    setClip(pl, finalKey, rate,
+            ACTION_CLIPS[pl.clipKey]?.moving ? 0.1 : 0.18);
+    if (tx || tz) {   // (0,0) = hold facing — a carrier with no known target
+      const target = Math.atan2(tx, tz);
+      let d = target - pl.yaw;
+      while (d > Math.PI) d -= 2 * Math.PI;
+      while (d < -Math.PI) d += 2 * Math.PI;
+      pl.yaw += d * Math.min(dt * 8, 1);
+    }
     pl.rig.rotation.y = pl.yaw;
 
     pl.mixer.update(dt * (playing ? speed : 0));
@@ -2792,7 +3222,7 @@ renderer.setAnimationLoop(() => {
         if (acl.travel && dtF >= 0) {
           const u2 = Math.min(dtF / Math.max(act.post, 1), 1);
           const s2 = u2 * u2 * (3 - 2 * u2);
-          yawC = pl.yaw + acl.exitDeg * Math.PI / 180 * s2;
+          yawC = pl.yaw + (act.turn ?? acl.exitDeg) * Math.PI / 180 * s2;
           w = 1;
         }
         let cx, cy, cz;
