@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>soccerviewer</title>
+<style>
+  body { margin: 0; background: #14181f; color: #eee; font: 15px/1.55 system-ui; }
+  main { max-width: 44em; margin: 0 auto; padding: 2.5em 1.5em 4em; }
+  h1 { font-size: 24px; margin-bottom: 0.2em; }
+  h2 { font-size: 16px; color: #cdd6e0; margin: 2.2em 0 0.6em; }
+  a { color: #58a6ff; }
+  .muted { color: #8ab; }
+  .privacy { color: #7fc79b; }
+
+  #drop { border: 2px dashed #3a4454; border-radius: 12px; padding: 1.4em;
+          text-align: center; cursor: pointer; transition: border-color .15s, background .15s; }
+  #drop.hover { border-color: #58a6ff; background: #1a2029; }
+  #drop p { margin: 0.3em 0; }
+
+  #slots { display: flex; gap: 10px; margin-top: 12px; }
+  .slot { flex: 1; background: #1c222b; border: 1px solid #2c3440; border-radius: 8px;
+          padding: 10px 12px; min-height: 3.2em; }
+  .slot b { display: block; font-size: 13px; color: #cdd6e0; }
+  .slot .state { font-size: 12.5px; color: #8ab; }
+  .slot.ok { border-color: #2f6b45; }
+  .slot.ok .state { color: #7fc79b; }
+  .slot.err { border-color: #7a3a3a; }
+  .slot.err .state { color: #ff9b8a; }
+
+  button { font: inherit; background: #2e3540; color: #eee; border: 1px solid #4a5260;
+           border-radius: 6px; padding: 6px 16px; cursor: pointer; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.primary { background: #1f4f7a; border-color: #2d6da6; }
+  #convertRow { display: flex; gap: 12px; align-items: center; margin-top: 12px; }
+  #convStatus { color: #8ab; font-size: 13.5px; }
+  #convStatus.err { color: #ff9b8a; }
+
+  ul.matches { list-style: none; padding: 0; margin: 0; }
+  ul.matches li { display: flex; gap: 10px; align-items: baseline; padding: 7px 4px;
+                  border-bottom: 1px solid #232a34; }
+  ul.matches .score { font-weight: 700; min-width: 3em; text-align: center; }
+  ul.matches .date { color: #8ab; font-size: 12.5px; min-width: 6.5em; }
+  ul.matches .teams { flex: 1; }
+  ul.matches .act { font-size: 13px; white-space: nowrap; }
+  ul.matches .prog { color: #8ab; font-size: 12.5px; }
+  .cachedBadge { color: #7fc79b; font-size: 12px; }
+  .x { color: #8ab; cursor: pointer; text-decoration: none; }
+  footer { margin-top: 3em; color: #8ab; font-size: 12.5px; }
+</style>
+  <script type="module" crossorigin src="./assets/index-CZzdeNQx.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/convert-DtZwJkFI.js">
+</head>
+<body>
+<main>
+  <h1>soccerviewer</h1>
+  <p>Watch SkillCorner soccer tracking data as a 3D match replay in the browser. From Andrew Rowlinson the creator of mplsoccer.</p>
+
+  <h2>Use your own match</h2>
+  <p><span class="privacy">Files are converted and cached on your device.</span></p>
+  <div id="drop">
+    <p><b>Drop files or a folder here</b> <span class="muted">(or click to browse)</span></p>
+    <p class="muted">match .json + tracking .jsonl + events .csv needed. Filenames are identified from the content</p>
+    <input id="pick" type="file" multiple hidden>
+  </div>
+  <div id="slots">
+    <div class="slot" id="slot-match"><b>match</b><span class="state">waiting…</span></div>
+    <div class="slot" id="slot-tracking"><b>tracking</b><span class="state">waiting…</span></div>
+    <div class="slot" id="slot-events"><b>events</b><span class="state">waiting…</span></div>
+  </div>
+  <div id="convertRow">
+    <button id="convert" class="primary" disabled>Convert &amp; watch</button>
+    <span id="convStatus"></span>
+  </div>
+
+<!-- cached first: hidden when the cache is empty -->
+  <section id="cachedSec" hidden>
+    <h2>On this device</h2>
+    <ul class="matches" id="cachedList"></ul>
+  </section>
+
+  <h2>No data to hand?</h2>
+  <p class="muted" style="font-size:13px; margin-top:0">SkillCorner publish ten
+    A-League matches at
+    <a href="https://github.com/SkillCorner/opendata">SkillCorner/opendata</a>.
+    Download a match's three files:
+    <code>*_match.json</code>, <code>*_tracking_extrapolated.jsonl</code> and
+    <code>*_dynamic_events.csv</code> and drop them above.</p>
+
+
+  <footer>
+    Player & pitch models from
+    <a href="https://github.com/BazkieBumpercar/GameplayFootball">GameplayFootball</a> /
+    <a href="https://github.com/google-research/football">Google Research Football</a>
+    (public domain) &middot; <a href="THIRD_PARTY_NOTICES.md">third-party licenses</a> &middot;
+    <a href="LICENSE.txt">MIT</a>.
+  </footer>
+</main>
+</body>
+</html>
