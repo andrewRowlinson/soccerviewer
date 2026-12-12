@@ -118,7 +118,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { bootDuckDB, readCached } from './convert.js';
 import { noiseTexture, grassTextures, netTexture, makeSky, makeEnvironment, makeGround,
-         buildGoals, prepareBody, patchKitMaterial, patchSkinMaterial, fitShadow,
+         buildGoals, prepareBody, patchKitMaterial, patchSkinMaterial,
+         patchEyeMaterial, patchHairMaterial, fitShadow,
          ResolutionGovernor } from './graphics.js';
 import ballUrl from './assets/ball.glb?url';
 import clipsUrl from './assets/clips.glb?url';
@@ -1856,10 +1857,15 @@ let bodyMeasure;                          // bind-pose measurements for the shad
   // measure the bind pose once: collar and cuff loops, shorts and sock
   // extents, head centre and nose tip. The kit and skin shaders paint
   // trims, hair and a face from these, so one body serves every player.
-  bodyMeasure = prepareBody(bodies.kit.geometry, bodies.skin.geometry);
+  let eyeGeo = null;
+  clipsGlb.scene.traverse(o => { if (o.isSkinnedMesh && o.material.name === 'eye') eyeGeo = o.geometry; });
+  bodyMeasure = prepareBody(bodies.kit.geometry, bodies.skin.geometry, eyeGeo);
   dlog('[body]', bodyMeasure);
   clipsGlb.scene.traverse(o => {
-    if (o.isSkinnedMesh) { o.castShadow = true; o.receiveShadow = true; }
+    if (!o.isSkinnedMesh) return;
+    // eyeballs sit inside the lid shell: the shell's shadow would blacken them
+    const eye = o.material.name === 'eye';
+    o.castShadow = !eye; o.receiveShadow = !eye;
   });
 }
 window.__viewer.bodyMeasure = bodyMeasure;
@@ -2459,12 +2465,20 @@ function applyKits() {
 
 // one face for everyone: hair cap, eyes, brows and mouth are painted by the
 // skin shader from the measured head, shared across players
+const eyeUniforms = {
+  // right eyeball centre: offset from the midline, depth, height; and the midline
+  uEyeC: { value: new THREE.Vector4(...(bodyMeasure.head.eye || [0.0315, 0, 0, 0])) },
+  uNoise: { value: noiseTex },
+};
 const skinUniforms = {
   uHeadC: { value: new THREE.Vector3(...bodyMeasure.head.centre) },
   uHeadR: { value: bodyMeasure.head.radius },
   uNose: { value: new THREE.Vector3(...bodyMeasure.head.nose) },
   uHair: { value: new THREE.Color(0.055, 0.035, 0.022) },
   uNoise: { value: noiseTex },
+  uEarFr: { value: bodyMeasure.head.earFr },
+  uEyeC: eyeUniforms.uEyeC,
+  uEyeOn: { value: bodyMeasure.head.eye ? 1 : 0 },   // cut the openings only over real eyeballs
 };
 const players = roster.map((p, pIdx) => {
   // a plain clone would leave the skinned mesh bound to the original bones
@@ -2490,8 +2504,15 @@ const players = roster.map((p, pIdx) => {
       o.material.roughness = 0.78;
       patchKitMaterial(o.material, kitUniforms);
     } else if (o.material.name === 'skin') {
-      o.material.roughness = 0.58;
+      o.material.roughness = 0.62;
+      o.material.side = THREE.DoubleSide;   // the eye openings show the lid's inside
       patchSkinMaterial(o.material, skinUniforms);
+    } else if (o.material.name === 'eye') {
+      o.material.roughness = 0.15; o.material.metalness = 0;
+      patchEyeMaterial(o.material, eyeUniforms);
+    } else if (o.material.name === 'hair') {
+      o.material.roughness = 0.6; o.material.metalness = 0;
+      patchHairMaterial(o.material, skinUniforms);
     } else if (o.material.name === 'shoe') o.material.roughness = 0.5;
     mats.push(o.material);
   });
