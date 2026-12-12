@@ -452,10 +452,12 @@ function boundaryLoops(geo) {
     if (ra !== rb) parent.set(ra, rb);
     verts.add(a); verts.add(b);
   }
-  const wpos = new Float32Array(count * 3);
+  const wpos = new Float32Array(count * 3), wv = new Float32Array(count);
+  const uvA = geo.attributes.uv;
   for (let i = 0; i < pos.count; i++) {
     const w = ids[i];
     wpos[w * 3] = pos.getX(i); wpos[w * 3 + 1] = pos.getY(i); wpos[w * 3 + 2] = pos.getZ(i);
+    wv[w] = uvA.getY(i);
   }
   const loops = new Map();
   for (const v of verts) {
@@ -466,18 +468,24 @@ function boundaryLoops(geo) {
   return [...loops.values()].map(vs => {
     const c = [0, 0, 0];
     for (const v of vs) { c[0] += wpos[v * 3]; c[1] += wpos[v * 3 + 1]; c[2] += wpos[v * 3 + 2]; }
-    return { vs, c: c.map(x => x / vs.length), wpos };
+    let v = 0;
+    for (const w of vs) v += wv[w];
+    return { vs, c: c.map(x => x / vs.length), wpos, v: v / vs.length };
   });
 }
 // atlas bands (fractions of v), matching kitTexture() in the viewer
 const BAND = { shirt: [0, 0.397], shorts: [0.397, 0.567], sock: [0.567, 0.760] };
 
-export function prepareBody(kitGeo, skinGeo, eyeGeo = null) {
+export function prepareBody(kitGeo) {
   const pos = kitGeo.attributes.position, uv = kitGeo.attributes.uv;
   const loops = boundaryLoops(kitGeo).filter(l => l.vs.length >= 6);
-  const byTop = [...loops].sort((a, b) => b.c[2] - a.c[2]);
-  const collar = byTop[0];
-  const cuffs = loops.filter(l => l !== collar)
+  // the shirt's openings are the loops in the shirt band: the collar is the
+  // highest, the cuffs the two furthest from the midline. The hem, shorts
+  // and sock openings sit in other bands or on the midline, so none of
+  // them qualifies.
+  const shirtLoops = loops.filter(l => l.v < BAND.shirt[1]);
+  const collar = [...shirtLoops].sort((a, b) => b.c[2] - a.c[2])[0];
+  const cuffs = shirtLoops.filter(l => l !== collar)
     .sort((a, b) => Math.abs(b.c[0]) - Math.abs(a.c[0])).slice(0, 2);
   const distTo = (x, y, z, loop) => {
     let best = Infinity;
@@ -503,61 +511,9 @@ export function prepareBody(kitGeo, skinGeo, eyeGeo = null) {
   }
   kitGeo.setAttribute('aTrim', new THREE.BufferAttribute(trim, 2));
   kitGeo.setAttribute('aBind', new THREE.BufferAttribute(pos.array.slice(), 3));
-
-  // head: the skin's top 22 cm, measured over triangle areas so that the
-  // result does not depend on how finely the face is tessellated
-  const sp = skinGeo.attributes.position, sidx = skinGeo.index;
-  let zMax = -Infinity;
-  for (let i = 0; i < sp.count; i++) zMax = Math.max(zMax, sp.getZ(i));
-  const zCut = zMax - 0.22;
-  const nTri = sidx ? sidx.count / 3 : sp.count / 3;
-  const vid = (t, k) => sidx ? sidx.getX(t * 3 + k) : t * 3 + k;
-  const A = new THREE.Vector3(), B = new THREE.Vector3(), D = new THREE.Vector3();
-  const tris = [];   // [cx, cy, cz, area] of every head triangle
-  for (let t = 0; t < nTri; t++) {
-    A.fromBufferAttribute(sp, vid(t, 0)); B.fromBufferAttribute(sp, vid(t, 1)); D.fromBufferAttribute(sp, vid(t, 2));
-    if (A.z < zCut || B.z < zCut || D.z < zCut) continue;
-    const cx = (A.x + B.x + D.x) / 3, cy = (A.y + B.y + D.y) / 3, cz = (A.z + B.z + D.z) / 3;
-    B.sub(A); D.sub(A);
-    tris.push([cx, cy, cz, B.cross(D).length() * 0.5]);
-  }
-  const c = [0, 0, 0]; let area = 0;
-  for (const [x, y, z, a] of tris) { c[0] += a * x; c[1] += a * y; c[2] += a * z; area += a; }
-  c[0] /= area; c[1] /= area; c[2] /= area;
-  let r = 0, ey = 0, earArea = 0;
-  for (const [x, y, z, a] of tris) {
-    r += a * Math.hypot(x - c[0], y - c[1], z - c[2]);
-    // ears: head skin more than 7 cm off the midline; their front/back
-    // position places the lift in the hairline above them
-    if (Math.abs(x - c[0]) > 0.07) { ey += a * y; earArea += a; }
-  }
-  r /= area;
-  const earFr = earArea ? -(ey / earArea - c[1]) / r : -0.1;
-  let nose = null, noseD = -Infinity, back = -Infinity, earTop = -Infinity;
-  for (let i = 0; i < sp.count; i++) {
-    if (sp.getZ(i) < zCut) continue;
-    const dy = sp.getY(i) - c[1];
-    if (-dy > noseD) { noseD = -dy; nose = [sp.getX(i), sp.getY(i), sp.getZ(i)]; }
-    back = Math.max(back, dy);
-    if (Math.abs(sp.getX(i) - c[0]) > 0.07) earTop = Math.max(earTop, sp.getZ(i));
-  }
-  skinGeo.setAttribute('aBind', new THREE.BufferAttribute(sp.array.slice(), 3));
-  // eyeballs, when the asset has them: lateral offset from the midline,
-  // depth and height of the right eye's centre, and the midline itself
-  let eye = null;
-  if (eyeGeo) {
-    const ep = eyeGeo.attributes.position;
-    const a = [0, 0, 0]; let na = 0;
-    for (let i = 0; i < ep.count; i++) {
-      if (ep.getX(i) < c[0]) continue;
-      a[0] += ep.getX(i); a[1] += ep.getY(i); a[2] += ep.getZ(i); na++;
-    }
-    eye = [a[0] / na - c[0], a[1] / na, a[2] / na, c[0]];
-  }
   return {
     kit: { legX: legX / nLeg, legY: legY / nLeg, shortsZ: [shortsMin, shortsMax], sockTop,
            collar: collar.c, cuffs: cuffs.map(c => c.c), loops: loops.length },
-    head: { centre: c, radius: r, nose, frontExtent: noseD, backExtent: back, earFr, earTop, eye },
   };
 }
 
@@ -591,169 +547,6 @@ export function patchKitMaterial(mat, uniforms) {
       + shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n' + KIT_FRAG);
   };
   mat.customProgramCacheKey = () => 'sv-kit';
-}
-
-// Hair cap with a natural hairline (high on the forehead, over the ears,
-// down to the nape), eyes, brows, a mouth and the shadow under the nose,
-// all placed from the measured head centre and nose tip.
-const HAIR_FN = /* glsl */`
-float hairThr(float fr) {
-  // hairline height (as a fraction of the head radius) around the head:
-  // high on the forehead, down to the nape at the back, lifted over the ears
-  float thr = mix(-0.40, 0.56, smoothstep(-1.0, 1.0, fr));
-  return max(thr, 0.27 * (1.0 - smoothstep(0.12, 0.34, abs(fr - uEarFr))));
-}
-`;
-
-const SKIN_FRAG = /* glsl */`
-  {
-    vec3 p = vBind;
-    vec3 d = (p - uHeadC) / uHeadR;
-    float ld = length(d);
-    float headness = 1.0 - smoothstep(1.4, 1.7, ld);   // the crown sits ~1.15 radii up
-    vec3 nd = d / max(ld, 1e-4);
-    float fr = -nd.y;                      // facing front
-    float el = nd.z;                       // elevation above the head centre
-    // skin: gentle mottling and a hint of shine variation
-    float mot = texture2D(uNoise, p.xz * 9.0 + p.y * 3.0).g;
-    diffuseColor.rgb *= 0.95 + 0.10 * mot;
-    roughnessFactor *= 0.92 + 0.16 * mot;
-    // close-cropped hair: a cap that sits higher at the front than the back
-    float thr = hairThr(fr);
-    thr += (texture2D(uNoise, nd.xy * 2.5 + 0.2).b - 0.5) * 0.08;
-    float hair = smoothstep(thr - 0.035, thr + 0.035, el) * headness;
-    float dens = 0.82 + 0.18 * texture2D(uNoise, p.xz * 60.0).b;
-    diffuseColor.rgb = mix(diffuseColor.rgb, uHair, hair * dens);
-    roughnessFactor = mix(roughnessFactor, 0.62, hair);
-    // face, in a frame on the nose tip: x lateral, z up
-    float front = smoothstep(0.15, 0.45, fr) * headness;
-    float fx = p.x - uNose.x, fz = p.z - uNose.z;
-    // warmer cheeks and nose tip, slightly shinier T-zone
-    float cheek = 0.0;
-    for (int s = -1; s <= 1; s += 2) {
-      vec2 c = vec2((fx - float(s) * 0.040) / 0.030, (fz + 0.010) / 0.024);
-      cheek += 1.0 - smoothstep(0.4, 1.3, dot(c, c));
-    }
-    float noseTip = 1.0 - smoothstep(0.3, 1.2, length(vec2(fx / 0.014, fz / 0.014)));
-    float flush = clamp(cheek * 0.8 + noseTip, 0.0, 1.0) * front;
-    diffuseColor.rgb *= mix(vec3(1.0), vec3(1.07, 0.93, 0.90), flush);
-    float tzone = (1.0 - smoothstep(0.012, 0.03, abs(fx))) * front;
-    roughnessFactor -= 0.10 * tzone;
-    for (int s = -1; s <= 1; s += 2) {
-      float sx = float(s);
-      // eye opening: an almond cut out of the lid shell, the outer corner a
-      // touch higher; the eyeball mesh behind it shows through
-      float ox = p.x - (uEyeC.w + sx * uEyeC.x), oz = p.z - uEyeC.z + 0.0008;   // lids sit a little low on the iris
-      float ca = cos(sx * 0.06), sa = sin(sx * 0.06);
-      vec2 o = vec2(ox * ca + oz * sa, -ox * sa + oz * ca);
-      vec2 e = vec2(abs(o.x) / 0.0110, abs(o.y) / (o.y > 0.0 ? 0.0052 : 0.0043));
-      float se = pow(e.x, 1.8) + pow(e.y, 1.8);
-      if (uEyeOn > 0.5 && se < 1.0 && front > 0.5) discard;
-      float socket = 1.0 - smoothstep(1.0, 2.4, se);
-      diffuseColor.rgb *= 1.0 - 0.18 * socket * front;
-      // lid margin and lashes: a dark rim just outside the opening, heavier on top
-      float rim = (1.0 - smoothstep(1.0, 1.4, se)) * (o.y > 0.0 ? 1.0 : 0.55);
-      diffuseColor.rgb = mix(diffuseColor.rgb, uHair * 1.2, rim * front * 0.8);
-      // brow: a short bar, outer end lower
-      float bx = fx - sx * 0.034, bz = fz - 0.056;
-      float cb = cos(sx * 0.18), sb = sin(sx * 0.18);
-      vec2 b = vec2((bx * cb + bz * sb) / 0.022, (-bx * sb + bz * cb) / 0.0038);
-      float brow = 1.0 - smoothstep(0.85, 1.3, dot(b, b));
-      diffuseColor.rgb = mix(diffuseColor.rgb, uHair * 1.3, brow * front * 0.9);
-    }
-    // lips: a darker upper lip, a fuller lower lip, the line between them
-    vec2 ulip = vec2(fx / 0.020, (fz + 0.0255 + 0.06 * fx * fx / 0.020) / 0.0035);
-    float upper = 1.0 - smoothstep(0.8, 1.3, dot(ulip, ulip));
-    diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.92, 0.72, 0.70), upper * front * 0.5);
-    vec2 m = vec2(fx / 0.0235, (fz + 0.030 + 0.08 * fx * fx / 0.0235) / 0.0023);
-    float mouth = 1.0 - smoothstep(0.8, 1.3, dot(m, m));
-    vec2 lip = vec2(fx / 0.018, (fz + 0.0365) / 0.0050);
-    float lower = 1.0 - smoothstep(0.8, 1.3, dot(lip, lip));
-    diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.05, 0.72, 0.68), lower * front * 0.6);
-    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.16, 0.06, 0.05), mouth * front * 0.85);
-    roughnessFactor = mix(roughnessFactor, 0.40, (lower + upper) * front * 0.6);
-    vec2 ns = vec2(fx / 0.013, (fz + 0.007) / 0.0032);
-    float nostril = 1.0 - smoothstep(0.7, 1.4, dot(ns, ns));
-    diffuseColor.rgb *= 1.0 - 0.45 * nostril * front;
-  }
-`;
-export function patchSkinMaterial(mat, uniforms) {
-  mat.onBeforeCompile = shader => {
-    Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = 'attribute vec3 aBind;\nvarying vec3 vBind;\n'
-      + shader.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n  vBind = aBind;');
-    shader.fragmentShader = 'uniform vec3 uHeadC, uNose, uHair; uniform vec4 uEyeC; uniform float uHeadR, uEarFr, uEyeOn; uniform sampler2D uNoise;\nvarying vec3 vBind;\n'
-      + HAIR_FN + shader.fragmentShader
-        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n' + SKIN_FRAG);
-  };
-  mat.customProgramCacheKey = () => 'sv-skin';
-}
-
-// ---------- eyeballs ----------
-// Each eyeball is a sphere in the asset. Sclera, iris, limbal ring and pupil
-// are drawn from the angle between the surface point and the gaze axis (-y
-// in bind space), so the eye looks straight ahead in every pose.
-const EYE_FRAG = /* glsl */`
-  {
-    vec3 d = normalize(vEye);
-    float ang = acos(clamp(-d.y, -1.0, 1.0));
-    float around = atan(d.z, d.x) * 0.159155;
-    vec3 sclera = vec3(0.55, 0.51, 0.48) * (1.0 - 0.35 * smoothstep(0.75, 1.5, ang));
-    sclera = mix(sclera, vec3(0.50, 0.33, 0.30), 0.3 * smoothstep(0.95, 1.5, ang));
-    float fib = texture2D(uNoise, vec2(around * 7.0, ang * 3.0)).g;
-    vec3 iris = mix(vec3(0.24, 0.13, 0.06), vec3(0.09, 0.05, 0.03), smoothstep(0.15, 0.49, ang));
-    iris *= 0.7 + 0.6 * fib;
-    iris = mix(iris, vec3(0.03, 0.02, 0.015), smoothstep(0.43, 0.50, ang));
-    iris = mix(iris, vec3(0.004), 1.0 - smoothstep(0.13, 0.17, ang));
-    float inIris = 1.0 - smoothstep(0.49, 0.51, ang);
-    diffuseColor.rgb = mix(sclera, iris, inIris);
-    diffuseColor.rgb *= 1.0 - 0.4 * smoothstep(0.05, 0.7, d.z);   // the upper lid's shadow
-    roughnessFactor = mix(0.22, 0.07, inIris);
-  }
-`;
-
-export function patchEyeMaterial(mat, uniforms) {
-  mat.onBeforeCompile = shader => {
-    Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = 'uniform vec4 uEyeC;\nvarying vec3 vEye;\n'
-      + shader.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n'
-        + '  float sd = position.x > uEyeC.w ? 1.0 : -1.0;\n'
-        + '  vEye = position - vec3(uEyeC.w + sd * uEyeC.x, uEyeC.y, uEyeC.z);');
-    shader.fragmentShader = 'uniform sampler2D uNoise;\nvarying vec3 vEye;\n'
-      + shader.fragmentShader
-        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n' + EYE_FRAG);
-  };
-  mat.customProgramCacheKey = () => 'sv-eye';
-}
-
-// ---------- hair cap ----------
-// A thin shell over the scalp in the asset. Its lower edge is cut by the same
-// hairline as the painted scalp, a little higher and ragged, so the cap fades
-// into the close-cropped paint underneath.
-const HAIR_FRAG = /* glsl */`
-  {
-    vec3 nd = normalize(vBind - uHeadC);
-    float fr = -nd.y, el = nd.z;
-    float thr = hairThr(fr) + (texture2D(uNoise, nd.xy * 2.5 + 0.2).b - 0.5) * 0.08;
-    float edge = el - thr;
-    float frizz = texture2D(uNoise, vBind.xz * 160.0 + vBind.yy * 70.0).r;
-    if (edge < 0.05 * frizz) discard;
-    float strand = texture2D(uNoise, vBind.xz * 220.0 + vBind.yx * 130.0).g;
-    diffuseColor.rgb = uHair * (0.75 + 0.6 * strand);
-    roughnessFactor = 0.5 + 0.25 * strand;
-  }
-`;
-
-export function patchHairMaterial(mat, uniforms) {
-  mat.onBeforeCompile = shader => {
-    Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = 'varying vec3 vBind;\n'
-      + shader.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n  vBind = position;');
-    shader.fragmentShader = 'uniform vec3 uHeadC, uHair; uniform float uHeadR, uEarFr; uniform sampler2D uNoise;\nvarying vec3 vBind;\n'
-      + HAIR_FN + shader.fragmentShader
-        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n' + HAIR_FRAG);
-  };
-  mat.customProgramCacheKey = () => 'sv-hair';
 }
 
 // ---------- shadows ----------

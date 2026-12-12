@@ -118,12 +118,11 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { bootDuckDB, readCached } from './convert.js';
 import { noiseTexture, grassTextures, netTexture, makeSky, makeEnvironment, makeGround,
-         buildGoals, prepareBody, patchKitMaterial, patchSkinMaterial,
-         patchEyeMaterial, patchHairMaterial, fitShadow,
+         buildGoals, prepareBody, patchKitMaterial, fitShadow,
          ResolutionGovernor } from './graphics.js';
 import ballUrl from './assets/ball.glb?url';
 import clipsUrl from './assets/clips.glb?url';
-import sculptUrl from './assets/tpose_sculpted.glb?url';
+import sculptUrl from './assets/player.glb?url';
 
 const PARAMS = new URLSearchParams(location.search);
 
@@ -1789,10 +1788,12 @@ const [ballGlb, clipsGlb, sculptGlb] = await Promise.all(
   [ballUrl, clipsUrl, sculptUrl].map(u => loader.loadAsync(u)));
 trace('glbs loaded');
 
-// sculpted body replaces the generated clips.glb body; same 13-bone skeleton
-// so every clip animates it. The two files bake different node transforms,
-// so each vertex is mapped sculpt-bind-space -> clips-bind-space (both are
-// at the shared T-pose rest), and skinIndex values are remapped by bone name
+// the MakeHuman body (player.glb: skin, kit, eyes, hair, brows, lashes and
+// boots) replaces the generated clips.glb body; it is bound to the same
+// 13-bone skeleton at the same rest pose, so every clip animates it. The two
+// files bake different node transforms, so each vertex is mapped
+// body-bind-space -> clips-bind-space, and skinIndex values are remapped by
+// bone name
 window.__viewer.clipsGlb = clipsGlb;      // debug: bind-space comparison
 window.__viewer.sculptGlb = sculptGlb;
 let bodyMeasure;                          // bind-pose measurements for the shaders
@@ -1806,6 +1807,7 @@ let bodyMeasure;                          // bind-pose measurements for the shad
   const anyBody = Object.values(bodies)[0];
   const boneIndex = new Map(anyBody.skeleton.bones.map((b, i) => [b.name, i]));
   const v = new THREE.Vector3();
+  const replaced = new Set();
   sculptGlb.scene.traverse(o => {
     if (!o.isSkinnedMesh || !o.material) return;
     const dst = bodies[o.material.name];
@@ -1831,9 +1833,11 @@ let bodyMeasure;                          // bind-pose measurements for the shad
     geo.computeBoundingSphere();
     if (dst) {
       dst.geometry = geo;
+      dst.material = o.material;      // the body's textures travel with it
+      replaced.add(dst);
     } else {
-      // sculpt-only primitive (grafted hands): no mesh in clips.glb has this
-      // material, so add a sibling bound to the same skeleton
+      // body-only primitive (eyes, hair, boots...): no mesh in clips.glb has
+      // this material, so add a sibling bound to the same skeleton
       const mesh = new THREE.SkinnedMesh(geo, o.material);
       mesh.position.copy(anyBody.position);
       mesh.quaternion.copy(anyBody.quaternion);
@@ -1843,6 +1847,8 @@ let bodyMeasure;                          // bind-pose measurements for the shad
       mesh.bind(anyBody.skeleton, anyBody.bindMatrix);
     }
   });
+  // clips.glb primitives the body does not replace (the GRF shoes) go
+  for (const mesh of Object.values(bodies)) if (!replaced.has(mesh)) mesh.parent.remove(mesh);
 
   // Hair removed: the GRF hair cap is a 90-vertex shell with holes. It is a
   // rigid child of the neck bone (not skinned), so the swap above never
@@ -1855,17 +1861,16 @@ let bodyMeasure;                          // bind-pose measurements for the shad
   hairMeshes.forEach(o => o.parent.remove(o));
 
   // measure the bind pose once: collar and cuff loops, shorts and sock
-  // extents, head centre and nose tip. The kit and skin shaders paint
-  // trims, hair and a face from these, so one body serves every player.
-  let eyeGeo = null;
-  clipsGlb.scene.traverse(o => { if (o.isSkinnedMesh && o.material.name === 'eye') eyeGeo = o.geometry; });
-  bodyMeasure = prepareBody(bodies.kit.geometry, bodies.skin.geometry, eyeGeo);
+  // extents. The kit shader paints the trims from these, so one body
+  // serves every player.
+  bodyMeasure = prepareBody(bodies.kit.geometry);
   dlog('[body]', bodyMeasure);
   clipsGlb.scene.traverse(o => {
     if (!o.isSkinnedMesh) return;
-    // eyeballs sit inside the lid shell: the shell's shadow would blacken them
-    const eye = o.material.name === 'eye';
-    o.castShadow = !eye; o.receiveShadow = !eye;
+    // eyeballs, brows and lashes: too small to shadow, and a lid shadow
+    // would blacken the eyes
+    const tiny = /^(eye|brows|lashes)$/.test(o.material.name);
+    o.castShadow = !tiny; o.receiveShadow = !tiny;
   });
 }
 window.__viewer.bodyMeasure = bodyMeasure;
@@ -2242,7 +2247,7 @@ function kitTexture(shirt, shorts, sock, hands, number, ink = null) {
   ink = ink || inkOn(shirt);
   const key = `${shirt}|${shorts}|${sock}|${hands}|${number ?? ''}|${ink}`;
   if (kitTexCache.has(key)) return kitTexCache.get(key);
-  const W = 256, H = 256;
+  const W = 512, H = 512;
   const c = document.createElement('canvas');
   c.width = W; c.height = H;
   const g = c.getContext('2d');
@@ -2259,10 +2264,12 @@ function kitTexture(shirt, shorts, sock, hands, number, ink = null) {
   if (number != null) {
     g.fillStyle = ink;
     g.textAlign = 'center'; g.textBaseline = 'middle';
-    // placement measured off the mesh UVs: the spine sits at u=0.750, the
-    // back panel spans u 0.65-0.85. Over-wide numbers condense (x-scale
-    // only) rather than shrink, so digit height matches on "9" and "23"
-    // and neither wraps onto the sleeves.
+    // placement follows the kit's atlas: the torso unwraps around the
+    // spine at u=0.750 (back panel u 0.65-0.85), v runs from the collar
+    // (0.02) to the hem (0.33), so v=0.12 is between the shoulder blades.
+    // Over-wide numbers condense (x-scale only) rather than shrink, so
+    // digit height matches on "9" and "23" and neither wraps onto the
+    // sleeves.
     const draw = (num, cx, cy, size, maxW) => {
       g.font = `900 ${size}px system-ui`;
       const w = g.measureText(num).width;
@@ -2270,8 +2277,8 @@ function kitTexture(shirt, shorts, sock, hands, number, ink = null) {
       g.save(); g.translate(cx, cy); g.scale(sx, 1);
       g.fillText(num, 0, 0); g.restore();
     };
-    draw(number, Math.round(0.750 * W), Math.round(0.21 * H),
-         Math.round(0.135 * H), Math.round(0.15 * W));               // back
+    draw(number, Math.round(0.750 * W), Math.round(0.12 * H),
+         Math.round(0.14 * H), Math.round(0.15 * W));                // back
     // no chest number — real kits carry the front number on the shorts,
     // which needs the shorts-band UV orientation measured first
   }
@@ -2457,29 +2464,17 @@ function applyKits() {
     const tex = kitTexture(shirt, shirt, shirt,
                            pl.gk ? '#e9edf0' : '#927265', pl.number,
                            pl.gk ? null : numberInk(pl.teamId, shirt));
-    for (const m of pl.kitMats) m.map = tex;
+    for (const m of pl.kitMats) {
+      // the body's kit material ships without a texture: the first map
+      // changes the shader program
+      if (!m.map) m.needsUpdate = true;
+      m.map = tex;
+    }
     // collar, cuffs, shorts seam and sock tops in the number colour
     pl.kitUniforms.uTrim.value.set(pl.gk ? inkOn(shirt) : numberInk(pl.teamId, shirt));
   }
 }
 
-// one face for everyone: hair cap, eyes, brows and mouth are painted by the
-// skin shader from the measured head, shared across players
-const eyeUniforms = {
-  // right eyeball centre: offset from the midline, depth, height; and the midline
-  uEyeC: { value: new THREE.Vector4(...(bodyMeasure.head.eye || [0.0315, 0, 0, 0])) },
-  uNoise: { value: noiseTex },
-};
-const skinUniforms = {
-  uHeadC: { value: new THREE.Vector3(...bodyMeasure.head.centre) },
-  uHeadR: { value: bodyMeasure.head.radius },
-  uNose: { value: new THREE.Vector3(...bodyMeasure.head.nose) },
-  uHair: { value: new THREE.Color(0.055, 0.035, 0.022) },
-  uNoise: { value: noiseTex },
-  uEarFr: { value: bodyMeasure.head.earFr },
-  uEyeC: eyeUniforms.uEyeC,
-  uEyeOn: { value: bodyMeasure.head.eye ? 1 : 0 },   // cut the openings only over real eyeballs
-};
 const players = roster.map((p, pIdx) => {
   // a plain clone would leave the skinned mesh bound to the original bones
   const model = SkeletonUtils.clone(clipsGlb.scene);
@@ -2495,25 +2490,27 @@ const players = roster.map((p, pIdx) => {
     if (!o.material) return;
     o.material = o.material.clone();
     o.material.vertexColors = true;         // baked ambient occlusion (COLOR_0)
-    if (o.material.name === 'kit' || o.material.name === 'hands') {
+    const name = o.material.name;
+    if (name === 'kit') {
       kitMats.push(o.material);   // texture assigned by applyKits() below
-      // kit stays smooth-shaded: flat shading turns the hem bulge into
-      // visible facets
-    }
-    if (o.material.name === 'kit') {
       o.material.roughness = 0.78;
       patchKitMaterial(o.material, kitUniforms);
-    } else if (o.material.name === 'skin') {
-      o.material.roughness = 0.62;
-      o.material.side = THREE.DoubleSide;   // the eye openings show the lid's inside
-      patchSkinMaterial(o.material, skinUniforms);
-    } else if (o.material.name === 'eye') {
-      o.material.roughness = 0.15; o.material.metalness = 0;
-      patchEyeMaterial(o.material, eyeUniforms);
-    } else if (o.material.name === 'hair') {
-      o.material.roughness = 0.6; o.material.metalness = 0;
-      patchHairMaterial(o.material, skinUniforms);
-    } else if (o.material.name === 'shoe') o.material.roughness = 0.5;
+    } else if (name === 'skin') {
+      o.material.roughness = 0.55;
+    } else if (name === 'eye') {
+      o.material.roughness = 0.08; o.material.metalness = 0;
+      o.material.envMapIntensity = 1.4;      // the sky's catchlight
+    } else if (name === 'hair' || name === 'brows' || name === 'lashes') {
+      // alpha-cut cards: no blending, so no sorting between strands; the
+      // MSAA coverage softens the cut edges of the strands and the hairline
+      // brows and lashes are small cards whose faint fringe reads as a
+      // heavy black bar, so they cut higher than the hair
+      o.material.alphaTest = name === 'hair' ? 0.25 : 0.45;
+      o.material.alphaToCoverage = true;
+      o.material.transparent = false;
+      o.material.depthWrite = true; o.material.side = THREE.DoubleSide;
+      o.material.roughness = 0.7; o.material.metalness = 0;
+    } else if (name === 'boot') o.material.roughness = 0.45;
     mats.push(o.material);
   });
   const rig = new THREE.Group();

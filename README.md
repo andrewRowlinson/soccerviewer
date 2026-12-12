@@ -55,7 +55,10 @@ soccerviewer is [MIT licensed](LICENSE). Full license texts for the
 third-party components below are in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-- The player model and animations derive from the game assets of
+- The player's body, face, hair and eyes derive from the
+  [MakeHuman](http://www.makehumancommunity.org) system assets, released
+  under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+- The player skeleton and animations derive from the game assets of
   [GameplayFootball](https://github.com/BazkieBumpercar/GameplayFootball),
   as seen in [Google Research Football](https://github.com/google-research/football). Both projects released those assets into the public domain under [the Unlicense](https://unlicense.org).
 - [DuckDB](https://duckdb.org) (MIT) [three.js](https://threejs.org) (MIT).

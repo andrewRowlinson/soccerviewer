@@ -7,7 +7,7 @@ repository and with the deployed site, together with their full license texts.
 
 Contents:
 
-1. [3D assets (`match/assets/*.glb`)](#1-3d-assets) — public domain (the Unlicense)
+1. [3D assets (`match/assets/*.glb`)](#1-3d-assets) — public domain (the Unlicense and CC0 1.0)
 2. [three.js](#2-threejs) — MIT
 3. [DuckDB and DuckDB-Wasm](#3-duckdb-and-duckdb-wasm) — MIT
 4. [SkillCorner tracking data](#4-skillcorner-tracking-data) — not distributed
@@ -16,18 +16,48 @@ Contents:
 
 ## 1. 3D assets
 
-The player model and animations in `match/assets/`
-(`clips.glb` and `tpose_sculpted.glb`, including the textures embedded in
-those files) derive from the game assets of
+### Skeleton and animations (`clips.glb`)
+
+The player skeleton, its animation clips and the generated body inside
+`clips.glb` (including the textures embedded in that file) derive from the
+game assets of
 [GameplayFootball](https://github.com/BazkieBumpercar/GameplayFootball) by
 Bastiaan Konings Schuiling, as distributed in
 [Google Research Football](https://github.com/google-research/football)
 (`third_party/gfootball_engine`). Both sources release those assets into the
-public domain under the Unlicense; modifications made for soccerviewer
-(format conversion to glTF, sculpting of the player model, baked ambient
-occlusion) are covered by this repository's MIT license. The pitch, goals
-and sky are generated procedurally by `match/graphics.js` and are not
+public domain under the Unlicense (text below); the conversion to glTF made
+for soccerviewer is covered by this repository's MIT license. The pitch,
+goals and sky are generated procedurally by `match/graphics.js` and are not
 derived from those assets.
+
+### Player model (`player.glb`)
+
+The player's body, face, eyes, hair, eyebrows and eyelashes, with the skin,
+eye, hair, eyebrow and eyelash textures embedded in `player.glb`, derive from
+the [MakeHuman](http://www.makehumancommunity.org) system assets
+(`makehuman_system_assets_cc0`: the MakeHuman base mesh, the skin
+"Young caucasian male 2", the "High-poly" brown eyes, the hair "short02",
+"eyebrow001" and "eyelashes01"). The MakeHuman community releases those
+assets under the
+[Creative Commons CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/)
+public domain dedication:
+
+```
+To the extent possible under law, the MakeHuman team has waived all copyright
+and related or neighboring rights to the MakeHuman system assets. This work is
+published from: Sweden.
+https://creativecommons.org/publicdomain/zero/1.0/
+```
+
+The football boot model in `player.glb` is original work for soccerviewer.
+The modifications made for soccerviewer (fitting the MakeHuman body to the
+GameplayFootball skeleton, the kit shells, the baked ambient occlusion and
+the glTF export) are covered by this repository's MIT license. The assets
+were assembled with the GPL-licensed Blender add-on
+[MPFB](https://static.makehumancommunity.org/mpfb.html), which is a tool only:
+no MPFB code is distributed with this repository or the site.
+
+### The Unlicense (GameplayFootball assets)
 
 ```
 This is free and unencumbered software released into the public domain.
