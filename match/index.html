@@ -1788,10 +1788,15 @@ const [ballGlb, clipsGlb, sculptGlb] = await Promise.all(
   [ballUrl, clipsUrl, sculptUrl].map(u => loader.loadAsync(u)));
 trace('glbs loaded');
 
-// the MakeHuman body (player.glb: skin, kit, eyes, hair, brows, lashes and
-// boots) replaces the generated clips.glb body; it is bound to the same
-// 13-bone skeleton at the same rest pose, so every clip animates it. The two
-// files bake different node transforms, so each vertex is mapped
+// the MakeHuman body (player.glb: skin, kit, eyes, hair, brows, lashes,
+// boots and keeper gloves) replaces the generated clips.glb body. Both files
+// carry the same 13-bone GRF skeleton with the same bone orientations, but
+// player.glb's rest pose has the joints where the MakeHuman body has them
+// (shoulders at the shoulders, not the trapezius; natural torso and leg
+// lengths), so the body's rest skeleton is adopted here: bone offsets and
+// inverse bind matrices come from player.glb, every clip's rotations then
+// turn the limbs about the body's own joints. The two files also bake
+// different node transforms, so vertices and bind matrices are mapped
 // body-bind-space -> clips-bind-space, and skinIndex values are remapped by
 // bone name
 window.__viewer.clipsGlb = clipsGlb;      // debug: bind-space comparison
@@ -1805,21 +1810,49 @@ let bodyMeasure;                          // bind-pose measurements for the shad
     if (o.isSkinnedMesh && o.material) bodies[o.material.name] = o;
   });
   const anyBody = Object.values(bodies)[0];
-  const boneIndex = new Map(anyBody.skeleton.bones.map((b, i) => [b.name, i]));
+  const skeleton = anyBody.skeleton;
+  const boneIndex = new Map(skeleton.bones.map((b, i) => [b.name, i]));
+  let sculptSkel = null;
+  sculptGlb.scene.traverse(o => { if (!sculptSkel && o.isSkinnedMesh) sculptSkel = o.skeleton; });
+  const sculptIndex = new Map(sculptSkel.bones.map((b, i) => [b.name, i]));
+  // each skin binds in its own frame: clips.glb in Blender's z-up world,
+  // player.glb in the y-up scene. bone.matrixWorld * boneInverse is the
+  // same matrix for every bone of a skin at rest, bind space -> scene, so
+  // the root gives it. Vertices go sculpt-bind -> clips-bind
+  const bindToScene = skel => new THREE.Matrix4()
+    .multiplyMatrices(skel.bones[0].matrixWorld, skel.boneInverses[0]);
+  const clipsBindToScene = bindToScene(skeleton);
+  const sculptBindToScene = bindToScene(sculptSkel);
+  const toClips = new THREE.Matrix4().copy(clipsBindToScene).invert().multiply(sculptBindToScene);
+  const nrmMat = new THREE.Matrix3().getNormalMatrix(toClips);
+
+  // adopt the body's rest skeleton: every clips bone takes the body bone's
+  // rest matrix (from its inverse bind matrix, so a posed export would not
+  // matter), parents first out of traverse() so each child is placed
+  // relative to its parent's new matrix. The clips' inverse bind matrices
+  // are rebuilt in their own bind frame
+  const skeletons = new Set();
+  clipsGlb.scene.traverse(o => { if (o.isSkinnedMesh) skeletons.add(o.skeleton); });
+  const restScene = new THREE.Matrix4(), local = new THREE.Matrix4();
+  clipsGlb.scene.traverse(o => {
+    if (!o.isBone || !sculptIndex.has(o.name)) return;
+    restScene.copy(sculptSkel.boneInverses[sculptIndex.get(o.name)]).invert().premultiply(sculptBindToScene);
+    local.copy(o.parent.matrixWorld).invert().multiply(restScene);
+    local.decompose(o.position, o.quaternion, o.scale);
+    o.updateMatrixWorld(true);
+    const inverse = new THREE.Matrix4().copy(restScene).invert().multiply(clipsBindToScene);
+    for (const s of skeletons) {
+      const i = s.bones.indexOf(o);
+      if (i >= 0) s.boneInverses[i] = inverse;
+    }
+  });
+
   const v = new THREE.Vector3();
   const replaced = new Set();
   sculptGlb.scene.traverse(o => {
     if (!o.isSkinnedMesh || !o.material) return;
     const dst = bodies[o.material.name];
     const geo = o.geometry;
-    // both binds describe the same T-pose, so inverse(clipsIBM) * sculptIBM
-    // is one global rigid map from sculpt bind space to clips bind space
-    // (identical across bones)
-    const si = o.skeleton.bones.findIndex(b => b.name === anyBody.skeleton.bones[0].name);
-    const toClips = new THREE.Matrix4()
-      .copy(anyBody.skeleton.boneInverses[0]).invert()
-      .multiply(o.skeleton.boneInverses[si]);
-    const nrmMat = new THREE.Matrix3().getNormalMatrix(toClips);
     const pos = geo.attributes.position, nrm = geo.attributes.normal;
     for (let i = 0; i < pos.count; i++) {
       v.fromBufferAttribute(pos, i).applyMatrix4(toClips);
@@ -1836,15 +1869,16 @@ let bodyMeasure;                          // bind-pose measurements for the shad
       dst.material = o.material;      // the body's textures travel with it
       replaced.add(dst);
     } else {
-      // body-only primitive (eyes, hair, boots...): no mesh in clips.glb has
-      // this material, so add a sibling bound to the same skeleton
+      // body-only primitive (eyes, hair, boots, gloves...): no mesh in
+      // clips.glb has this material, so add a sibling bound to the same
+      // skeleton
       const mesh = new THREE.SkinnedMesh(geo, o.material);
       mesh.position.copy(anyBody.position);
       mesh.quaternion.copy(anyBody.quaternion);
       mesh.scale.copy(anyBody.scale);
       mesh.frustumCulled = false;   // tiny static bound would mis-cull mid-clip
       anyBody.parent.add(mesh);
-      mesh.bind(anyBody.skeleton, anyBody.bindMatrix);
+      mesh.bind(skeleton, anyBody.bindMatrix);
     }
   });
   // clips.glb primitives the body does not replace (the GRF shoes) go
@@ -2511,6 +2545,10 @@ const players = roster.map((p, pIdx) => {
       o.material.depthWrite = true; o.material.side = THREE.DoubleSide;
       o.material.roughness = 0.7; o.material.metalness = 0;
     } else if (name === 'boot') o.material.roughness = 0.45;
+    else if (name === 'glove') {
+      o.material.roughness = 0.85;
+      o.visible = !!p.gk;              // keepers only; outfield hands stay bare
+    }
     mats.push(o.material);
   });
   const rig = new THREE.Group();
