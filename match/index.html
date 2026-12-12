@@ -1790,7 +1790,8 @@ trace('glbs loaded');
 
 // the MakeHuman body (player.glb: skin, kit, eyes, hair, brows, lashes,
 // boots and keeper gloves) replaces the generated clips.glb body. Both files
-// carry the same 13-bone GRF skeleton with the same bone orientations, but
+// carry the 13-bone GRF skeleton with the same bone orientations (the body
+// adds a head bone, grafted below), but
 // player.glb's rest pose has the joints where the MakeHuman body has them
 // (shoulders at the shoulders, not the trapezius; natural torso and leg
 // lengths), so the body's rest skeleton is adopted here: bone offsets and
@@ -1846,6 +1847,24 @@ let bodyMeasure;                          // bind-pose measurements for the shad
       if (i >= 0) s.boneInverses[i] = inverse;
     }
   });
+
+  // bones the body has and the clips lack (the head, a child of the neck):
+  // graft each onto the clips skeleton at the body's rest matrix, parents
+  // first. No clip carries a track for it, so it keeps that rest and every
+  // clip plays as before; pose data or a look-at can turn it later
+  for (const [si, sb] of sculptSkel.bones.entries()) {
+    if (boneIndex.has(sb.name)) continue;
+    const parent = sb.parent && boneIndex.has(sb.parent.name) && skeleton.bones[boneIndex.get(sb.parent.name)];
+    if (!parent) { console.warn(`player.glb bone ${sb.name}: parent not in clips.glb, skipped`); continue; }
+    const bone = new THREE.Bone(); bone.name = sb.name;
+    restScene.copy(sculptSkel.boneInverses[si]).invert().premultiply(sculptBindToScene);
+    local.copy(parent.matrixWorld).invert().multiply(restScene);
+    local.decompose(bone.position, bone.quaternion, bone.scale);
+    parent.add(bone); bone.updateMatrixWorld(true);
+    const inverse = new THREE.Matrix4().copy(restScene).invert().multiply(clipsBindToScene);
+    for (const s of skeletons) { s.bones.push(bone); s.boneInverses.push(inverse); s.init(); }
+    boneIndex.set(sb.name, skeleton.bones.length - 1);
+  }
 
   const v = new THREE.Vector3();
   const replaced = new Set();
@@ -2567,9 +2586,9 @@ const players = roster.map((p, pIdx) => {
   const mixer = new THREE.AnimationMixer(model);
   const action = mixer.clipAction(clipOf.idle);
   action.play();
-  const bones = {};   // contact-magnet anchors (see CONTACT_POINT)
+  const bones = {};   // contact-magnet anchors (see CONTACT_POINT) and the head
   model.traverse(o => {
-    if (o.isBone && (o.name === 'neck' || o.name === 'middle')) bones[o.name] = o;
+    if (o.isBone && (o.name === 'neck' || o.name === 'middle' || o.name === 'head')) bones[o.name] = o;
   });
   const icoTracked = makeIcon(trackedTex), icoGuess = makeIcon(guessTex);
   rig.add(icoTracked, icoGuess);
