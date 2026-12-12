@@ -9,7 +9,11 @@
 <title>soccerviewer</title>
 <style>
   body { margin: 0; background: #14181f; color: #eee; font: 14px/1.4 system-ui; overflow: hidden; }
-  #hud { position: fixed; top: 10px; left: 12px; text-shadow: 0 1px 4px #000; }
+  #hud { position: fixed; top: 10px; left: 12px; text-shadow: 0 1px 4px #000; z-index: 1; }
+  /* a soft scrim behind the HUD keeps it readable against bright sky */
+  #hud::before { content: ''; position: fixed; left: 0; right: 0; top: 0; height: 120px;
+                 z-index: -1; pointer-events: none;
+                 background: linear-gradient(rgba(8,12,18,.55), rgba(8,12,18,0)); }
   #clock { font-size: 22px; font-weight: 700; }
   #status { color: #8ab; }
   #bar { position: fixed; bottom: 0; left: 0; right: 0; display: flex; gap: 10px;
@@ -113,8 +117,9 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { bootDuckDB, readCached } from './convert.js';
-import pitchUrl from './assets/pitch.glb?url';
-import goalsUrl from './assets/goals.glb?url';
+import { noiseTexture, grassTextures, netTexture, makeSky, makeEnvironment, makeGround,
+         buildGoals, prepareBody, patchKitMaterial, patchSkinMaterial, fitShadow,
+         ResolutionGovernor } from './graphics.js';
 import ballUrl from './assets/ball.glb?url';
 import clipsUrl from './assets/clips.glb?url';
 import sculptUrl from './assets/tpose_sculpted.glb?url';
@@ -1474,12 +1479,23 @@ function ensureWindowSync(frame) {
 
 // ---------- three.js scene ----------
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x14181f);
-const camera = new THREE.PerspectiveCamera(45, 2, 0.1, 2000);
+scene.background = new THREE.Color(0x9fb8d4);     // until the sky dome is up
+const camera = new THREE.PerspectiveCamera(45, 2, 0.1, 3000);
 camera.position.set(0, 32, 48);
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-// no tone mapping: ACES deepens contrast, turning navy kits near-black and
-// heavying the jaw shadow. Legibility beats mood.
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+// Neutral tone mapping rather than ACES: ACES deepens contrast and turns
+// navy kits near-black; Neutral leaves colours below ~0.8 alone and only
+// rolls off the sunlit whites and the sky.
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+// render at device resolution, stepping down while the frame rate sags;
+// ?dpr= pins it (for measuring)
+const governor = new ResolutionGovernor(renderer, {
+  max: PARAMS.get('dpr') ? +PARAMS.get('dpr') : Math.min(devicePixelRatio || 1, 2),
+  min: PARAMS.get('dpr') ? +PARAMS.get('dpr') : 1,
+  onChange: (dpr, fps) => console.warn(`[gfx] ${fps.toFixed(0)} fps: pixel ratio down to ${dpr}`) });
 document.body.appendChild(renderer.domElement);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.maxPolarAngle = Math.PI / 2 - 0.04;   // never orbit below the pitch
@@ -1490,7 +1506,7 @@ function fit() {
   renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
 }
 fit(); addEventListener('resize', fit);
-window.__viewer = { scene, camera, controls, throwsBySlot, slotByPid,
+window.__viewer = { scene, camera, controls, renderer, throwsBySlot, slotByPid,
                     actionsBySlot, possessionSpans, ghostBySlot };
 // animation-state probe: __viewer.probe(playerId) — what is this rig doing
 // RIGHT NOW (clip, playback rate, smoothed pace, active one-shot)? Fill in
@@ -1730,29 +1746,46 @@ addEventListener('keydown', e => {
   if (e.key === '?') helpEl.classList.toggle('on');
 });
 
-// ground bounce is desaturated, not pitch-green: a saturated green paints
-// every downward-facing normal olive, which on a white kit is a green band
-// across the shirt hem and shorts openings. The pitch still reads green
-// from its baked texture.
-scene.add(new THREE.HemisphereLight(0xffffff, 0x4a5148, 2.3));
-// key light kept moderate: a stronger key carves a hard terminator across
-// the neck and jaw and shows every lump in the low-poly head as a blotch
-const sun = new THREE.DirectionalLight(0xffffff, 1.35);
-sun.position.set(-30, 50, 25);
-scene.add(sun);
-// fill from the opposite side; softening the shadow side is what fixes
-// blotchy shading on a coarse mesh
-const fill = new THREE.DirectionalLight(0xdfe6ef, 0.55);
-fill.position.set(34, 22, -28);
-scene.add(fill);
+// ---------- open air: sun, sky dome, image-based fill ----------
+// Afternoon sun from over the broadcast camera's left shoulder (the TV
+// camera stands on the +z touchline), so faces turned to the TV angle are
+// lit and shadows fall away up the pitch. The sky dome also becomes the
+// environment map: shade is lit sky-blue, the ball and posts pick up a
+// sun highlight.
+const SUN_DIR = new THREE.Vector3(-0.50, 0.92, 0.56).normalize();
+const noiseTex = noiseTexture(256, 11);
+const sky = makeSky(SUN_DIR, noiseTex);
+scene.add(sky.mesh);
+scene.background = null;
+scene.environment = makeEnvironment(renderer, sky.mesh);
+scene.environmentIntensity = 0.55;
+// aerial perspective: a few percent of haze across the pitch, the far
+// ground fading into the dome's horizon colour
+scene.fog = new THREE.FogExp2(sky.uniforms.uHorizon.value.clone(), 0.0011);
+const sun = new THREE.DirectionalLight(0xfff1da, 3.0);
+sun.position.copy(SUN_DIR).multiplyScalar(160);
+sun.castShadow = true;
+sun.shadow.mapSize.set(4096, 4096);
+sun.shadow.bias = -0.0002;
+sun.shadow.normalBias = 0.025;
+scene.add(sun, sun.target);
+const HALF_W = match.pitch_width * SCALE / 2;      // touchline, world metres
+// one shadow map over the pitch plus a margin: ~3 cm per texel
+fitShadow(sun, new THREE.Box3(new THREE.Vector3(-HALF_L - 8, 0, -HALF_W - 8),
+                              new THREE.Vector3(HALF_L + 8, 3, HALF_W + 8)));
+// grass to the horizon; markings and mown stripes are drawn in the shader
+// from the data's pitch size, so the lines sit exactly where the data says
+const ground = makeGround({ halfL: HALF_L, halfW: HALF_W,
+                            grass: grassTextures(renderer), noise: noiseTex });
+scene.add(ground);
+scene.add(buildGoals(HALF_L, netTexture()));
 
 trace('duckdb + metadata ready');
 const loader = new GLTFLoader();
 // imported (not public/) assets: Vite content-hashes the built filenames,
 // so a regenerated glb is never served stale from a browser cache
-const [pitchGlb, goalsGlb, ballGlb, clipsGlb, sculptGlb] = await Promise.all(
-  [pitchUrl, goalsUrl, ballUrl, clipsUrl, sculptUrl]
-    .map(u => loader.loadAsync(u)));
+const [ballGlb, clipsGlb, sculptGlb] = await Promise.all(
+  [ballUrl, clipsUrl, sculptUrl].map(u => loader.loadAsync(u)));
 trace('glbs loaded');
 
 // sculpted body replaces the generated clips.glb body; same 13-bone skeleton
@@ -1761,6 +1794,7 @@ trace('glbs loaded');
 // at the shared T-pose rest), and skinIndex values are remapped by bone name
 window.__viewer.clipsGlb = clipsGlb;      // debug: bind-space comparison
 window.__viewer.sculptGlb = sculptGlb;
+let bodyMeasure;                          // bind-pose measurements for the shaders
 {
   sculptGlb.scene.updateMatrixWorld(true);
   clipsGlb.scene.updateMatrixWorld(true);
@@ -1818,14 +1852,17 @@ window.__viewer.sculptGlb = sculptGlb;
         && o.material.name === 'hair') hairMeshes.push(o);
   });
   hairMeshes.forEach(o => o.parent.remove(o));
+
+  // measure the bind pose once: collar and cuff loops, shorts and sock
+  // extents, head centre and nose tip. The kit and skin shaders paint
+  // trims, hair and a face from these, so one body serves every player.
+  bodyMeasure = prepareBody(bodies.kit.geometry, bodies.skin.geometry);
+  dlog('[body]', bodyMeasure);
+  clipsGlb.scene.traverse(o => {
+    if (o.isSkinnedMesh) { o.castShadow = true; o.receiveShadow = true; }
+  });
 }
-// stretch the pitch width so the painted touchlines sit on the data's
-pitchGlb.scene.scale.z = match.pitch_width * SCALE / 68;
-// goals.glb is GRF's 110 m pitch: goal01 at x = -55, goal02 at +55
-goalsGlb.scene.traverse(o => {
-  if (o.isMesh) o.position.x += o.name.startsWith('goal01') ? 55 - HALF_L : HALF_L - 55;
-});
-scene.add(pitchGlb.scene, goalsGlb.scene);
+window.__viewer.bodyMeasure = bodyMeasure;
 
 // ---------- broadcast camera footprint ----------
 // The feed projects the four corners of the TV frame onto the pitch plane
@@ -1841,7 +1878,8 @@ scene.add(pitchGlb.scene, goalsGlb.scene);
 // convex, so "inside" is four half-plane tests. Nothing is built from the
 // corner coordinates, so their divergence as the frame's top edge nears the
 // horizon (x beyond 180 m) does not matter.
-const pitchBox = new THREE.Box3().setFromObject(pitchGlb.scene);
+const pitchBox = new THREE.Box3(new THREE.Vector3(-60, 0, -HALF_W - 6),
+                                new THREE.Vector3(60, 0, HALF_W + 6));
 const camGeo = new THREE.PlaneGeometry(
   Math.max(pitchBox.max.x - pitchBox.min.x, 1) * 1.02,
   Math.max(pitchBox.max.z - pitchBox.min.z, 1) * 1.02);
@@ -1890,11 +1928,15 @@ scene.add(camMesh);
 const ball = ballGlb.scene;
 ball.scale.setScalar(1.6);           // oversized so it reads at pitch zoom
 const BALL_R = 0.11 * 1.6;           // visual radius (centre-pivot GLB)
+ball.traverse(o => { if (o.isMesh) { o.castShadow = true; o.material.roughness = 0.45; } });
 scene.add(ball);
 window.__viewer.ball = ball;
+// the sun casts the real shadow; this blob is the contact darkening under
+// a grounded ball, which a shadow map this coarse cannot resolve
 const ballShadow = new THREE.Mesh(
   new THREE.CircleGeometry(0.35, 24),
-  new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 }));
+  new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.22,
+                                toneMapped: false }));
 ballShadow.rotation.x = -Math.PI / 2;
 ballShadow.position.y = 0.02;
 scene.add(ballShadow);
@@ -1904,7 +1946,7 @@ const tracePts = new Float32Array(17 * 3);
 const traceGeo = new THREE.BufferGeometry();
 traceGeo.setAttribute('position', new THREE.BufferAttribute(tracePts, 3));
 const traceLine = new THREE.Line(traceGeo,
-  new THREE.LineBasicMaterial({ color: 0xffd54a, transparent: true, opacity: 0 }));
+  new THREE.LineBasicMaterial({ color: 0xffd54a, transparent: true, opacity: 0, toneMapped: false }));
 traceLine.frustumCulled = false;
 scene.add(traceLine);
 let traceUntil = 0;
@@ -1928,7 +1970,7 @@ const pulsePool = [];
 const pulseGeo = new THREE.RingGeometry(0.42, 0.55, 32);
 for (let i = 0; i < 6; i++) {
   const m = new THREE.Mesh(pulseGeo,
-    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true,
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, toneMapped: false,
                                   opacity: 0, side: THREE.DoubleSide }));
   m.rotation.x = -Math.PI / 2; m.position.y = 0.03; m.visible = false;
   scene.add(m); pulsePool.push({ mesh: m, t0: 0 });
@@ -1957,7 +1999,7 @@ const TRAIL_N = 26;
 const trailPos = new Float32Array(TRAIL_N * 3);
 const trailGeo = new THREE.BufferGeometry();
 trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
-const trailMat = new THREE.LineBasicMaterial({ color: 0xff5050, transparent: true, opacity: 0 });
+const trailMat = new THREE.LineBasicMaterial({ color: 0xff5050, transparent: true, opacity: 0, toneMapped: false });
 const trailLine = new THREE.Line(trailGeo, trailMat);
 trailLine.frustumCulled = false;
 scene.add(trailLine);
@@ -1969,7 +2011,7 @@ function trailResetTo(p) {
 }
 // possession marker under the player on the ball
 const posRing = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.7, 40),
-  new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true,
+  new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, toneMapped: false,
                                 opacity: 0.3, side: THREE.DoubleSide }));
 posRing.rotation.x = -Math.PI / 2; posRing.position.y = 0.025; posRing.visible = false;
 scene.add(posRing);
@@ -2285,7 +2327,7 @@ function makeClipSprite() {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   const s = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: t, transparent: true, opacity: 0.95, depthWrite: false }));
+    map: t, transparent: true, opacity: 0.95, depthWrite: false, toneMapped: false }));
   s.center.set(0.5, -4.6);   // stacked clear above the icons and name pill
   s.position.y = 1.9;
   s.scale.set(1.5, 0.25, 1);
@@ -2328,7 +2370,7 @@ function makeNameSprite(pl) {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   const s = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: t, transparent: true, opacity: 0, depthWrite: false }));
+    map: t, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }));
   s.center.set(0.5, -3.0);
   s.position.y = 1.9;
   s.scale.set(1.15, 0.29, 1);
@@ -2336,7 +2378,7 @@ function makeNameSprite(pl) {
 }
 function makeIcon(tex) {
   const s = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: tex, transparent: true, opacity: 0, depthWrite: false }));
+    map: tex, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }));
   s.scale.set(0.36, 0.36, 1);
   // anchor at the head, then offset in screen space (center < 0 hangs the
   // anchor below the quad). A world-space y offset projects onto the body
@@ -2410,21 +2452,47 @@ function applyKits() {
                            pl.gk ? '#e9edf0' : '#927265', pl.number,
                            pl.gk ? null : numberInk(pl.teamId, shirt));
     for (const m of pl.kitMats) m.map = tex;
+    // collar, cuffs, shorts seam and sock tops in the number colour
+    pl.kitUniforms.uTrim.value.set(pl.gk ? inkOn(shirt) : numberInk(pl.teamId, shirt));
   }
 }
 
+// one face for everyone: hair cap, eyes, brows and mouth are painted by the
+// skin shader from the measured head, shared across players
+const skinUniforms = {
+  uHeadC: { value: new THREE.Vector3(...bodyMeasure.head.centre) },
+  uHeadR: { value: bodyMeasure.head.radius },
+  uNose: { value: new THREE.Vector3(...bodyMeasure.head.nose) },
+  uHair: { value: new THREE.Color(0.055, 0.035, 0.022) },
+  uNoise: { value: noiseTex },
+};
 const players = roster.map((p, pIdx) => {
   // a plain clone would leave the skinned mesh bound to the original bones
   const model = SkeletonUtils.clone(clipsGlb.scene);
   const mats = [], kitMats = [];
+  // per player so a swatch recolours one team's trims only
+  const kitUniforms = {
+    uTrim: { value: new THREE.Color('#ffffff') }, uTrimOn: { value: 1 },
+    uLegX: { value: bodyMeasure.kit.legX }, uLegY: { value: bodyMeasure.kit.legY },
+    uShortsZ: { value: new THREE.Vector2(...bodyMeasure.kit.shortsZ) },
+    uSockTop: { value: bodyMeasure.kit.sockTop },
+  };
   model.traverse(o => {
     if (!o.material) return;
     o.material = o.material.clone();
+    o.material.vertexColors = true;         // baked ambient occlusion (COLOR_0)
     if (o.material.name === 'kit' || o.material.name === 'hands') {
       kitMats.push(o.material);   // texture assigned by applyKits() below
       // kit stays smooth-shaded: flat shading turns the hem bulge into
       // visible facets
     }
+    if (o.material.name === 'kit') {
+      o.material.roughness = 0.78;
+      patchKitMaterial(o.material, kitUniforms);
+    } else if (o.material.name === 'skin') {
+      o.material.roughness = 0.58;
+      patchSkinMaterial(o.material, skinUniforms);
+    } else if (o.material.name === 'shoe') o.material.roughness = 0.5;
     mats.push(o.material);
   });
   const rig = new THREE.Group();
@@ -2443,7 +2511,7 @@ const players = roster.map((p, pIdx) => {
            slot: pIdx + 1,
            yaw: 0, ema: 0, vx: 0, vz: 0, ox: 0, oz: 0, pendingTurn: 0, switchedAt: 0,
            gk: p.gk, retreat: false, turned: false,
-           mats, kitMats, teamId: p.team_id, number: p.number, name: p.name,
+           mats, kitMats, kitUniforms, teamId: p.team_id, number: p.number, name: p.name,
            nameSprite: null, wasVisible: false, appearAt: 0, det: 1 };
 });
 applyKits();
@@ -2643,6 +2711,8 @@ trace('window 0 ready: ' + win.start + '..' + win.end);
 
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);  // hidden-tab gaps must not teleport time
+  sky.update(dt);
+  governor.tick(dt);
   applyPan(dt);
   tickSnap(dt);
   if (playing) {
@@ -2712,7 +2782,7 @@ renderer.setAnimationLoop(() => {
     ballShadow.position.z = ball.position.z;
     // shadow softens and spreads as the ball rises
     const h = ball.position.y;
-    ballShadow.material.opacity = Math.max(0.08, 0.35 - h * 0.03);
+    ballShadow.material.opacity = Math.max(0.05, 0.22 - h * 0.03);
     ballShadow.scale.setScalar(1 + h * 0.06);
   }
 
@@ -3295,7 +3365,7 @@ renderer.setAnimationLoop(() => {
       ballShadow.position.x = ball.position.x;
       ballShadow.position.z = ball.position.z;
       const bh = ball.position.y;
-      ballShadow.material.opacity = Math.max(0.08, 0.35 - bh * 0.03);
+      ballShadow.material.opacity = Math.max(0.05, 0.22 - bh * 0.03);
       ballShadow.scale.setScalar(1 + bh * 0.06);
     }
   }
@@ -3400,7 +3470,7 @@ renderer.setAnimationLoop(() => {
                           sz + (gg.rz - sz) * u);
         ballShadow.position.x = ball.position.x;
         ballShadow.position.z = ball.position.z;
-        ballShadow.material.opacity = 0.35;
+        ballShadow.material.opacity = 0.22;
         ballShadow.scale.setScalar(1);
       }
     } else if (goalGlueOn) {

@@ -16,16 +16,18 @@ Contents:
 
 ## 1. 3D assets
 
-The player model, animations, pitch, and goals in `match/assets/`
-(`clips.glb`, `goals.glb`, `pitch.glb`, `tpose_sculpted.glb`,
-including the textures embedded in those files) derive from the game assets of
+The player model and animations in `match/assets/`
+(`clips.glb` and `tpose_sculpted.glb`, including the textures embedded in
+those files) derive from the game assets of
 [GameplayFootball](https://github.com/BazkieBumpercar/GameplayFootball) by
 Bastiaan Konings Schuiling, as distributed in
 [Google Research Football](https://github.com/google-research/football)
 (`third_party/gfootball_engine`). Both sources release those assets into the
 public domain under the Unlicense; modifications made for soccerviewer
-(format conversion to glTF, sculpting of the player model) are covered by
-this repository's MIT license.
+(format conversion to glTF, sculpting of the player model, baked ambient
+occlusion) are covered by this repository's MIT license. The pitch, goals
+and sky are generated procedurally by `match/graphics.js` and are not
+derived from those assets.
 
 ```
 This is free and unencumbered software released into the public domain.

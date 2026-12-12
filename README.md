@@ -55,7 +55,7 @@ soccerviewer is [MIT licensed](LICENSE). Full license texts for the
 third-party components below are in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-- Player model, animations, pitch and goals derive from the game assets of
+- The player model and animations derive from the game assets of
   [GameplayFootball](https://github.com/BazkieBumpercar/GameplayFootball),
   as seen in [Google Research Football](https://github.com/google-research/football). Both projects released those assets into the public domain under [the Unlicense](https://unlicense.org).
 - [DuckDB](https://duckdb.org) (MIT) [three.js](https://threejs.org) (MIT).
