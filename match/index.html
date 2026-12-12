@@ -2295,6 +2295,14 @@ function kitTexture(shirt, shorts, sock, hands, number, ink = null) {
                                    Math.round((0.98 - 0.760) * H) + 1);
   g.fillStyle = '#14171c';
   g.fillRect(0, Math.round(0.98 * H), W, H - Math.round(0.98 * H));
+  // shorts trims in the ink colour: a stripe down each outer seam (the atlas
+  // unwraps each leg about its thigh, outer seams at u 0.625 and 0.375) and
+  // a 1.5 cm hem band (v 0.40 at the waist, 0.56 at the hem, 2.5 px per cm)
+  g.fillStyle = ink;
+  const sy = Math.round(0.397 * H), sh = Math.round((0.567 - 0.397) * H) + 1;
+  for (const u of [0.375, 0.625])
+    g.fillRect(Math.round((u - 0.0117) * W), sy, Math.round(0.0234 * W), sh);
+  g.fillRect(0, Math.round(0.554 * H), W, sy + sh - Math.round(0.554 * H));
   if (number != null) {
     g.fillStyle = ink;
     g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -2504,7 +2512,8 @@ function applyKits() {
       if (!m.map) m.needsUpdate = true;
       m.map = tex;
     }
-    // collar, cuffs, shorts seam and sock tops in the number colour
+    // collar, cuffs and sock tops in the number colour (the shorts trims
+    // are in the atlas)
     pl.kitUniforms.uTrim.value.set(pl.gk ? inkOn(shirt) : numberInk(pl.teamId, shirt));
   }
 }
@@ -2516,8 +2525,6 @@ const players = roster.map((p, pIdx) => {
   // per player so a swatch recolours one team's trims only
   const kitUniforms = {
     uTrim: { value: new THREE.Color('#ffffff') }, uTrimOn: { value: 1 },
-    uLegX: { value: bodyMeasure.kit.legX }, uLegY: { value: bodyMeasure.kit.legY },
-    uShortsZ: { value: new THREE.Vector2(...bodyMeasure.kit.shortsZ) },
     uSockTop: { value: bodyMeasure.kit.sockTop },
   };
   model.traverse(o => {
@@ -2526,6 +2533,9 @@ const players = roster.map((p, pIdx) => {
     o.material.vertexColors = true;         // baked ambient occlusion (COLOR_0)
     const name = o.material.name;
     if (name === 'kit') {
+      // the GLB's material colour multiplies the atlas: keep it white
+      // whatever the export's base colour was
+      o.material.color.set('#ffffff');
       kitMats.push(o.material);   // texture assigned by applyKits() below
       o.material.roughness = 0.78;
       patchKitMaterial(o.material, kitUniforms);

@@ -498,22 +498,17 @@ export function prepareBody(kitGeo) {
     return Math.sqrt(best);
   };
   const trim = new Float32Array(pos.count * 2);
-  let shortsMin = Infinity, shortsMax = -Infinity, sockTop = -Infinity, legY = 0, nLeg = 0, legX = 0;
+  let sockTop = -Infinity;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i), v = uv.getY(i);
     trim[i * 2] = distTo(x, y, z, collar);
     trim[i * 2 + 1] = Math.min(...cuffs.map(c => distTo(x, y, z, c)));
-    if (v > BAND.shorts[0] && v < BAND.shorts[1]) {
-      shortsMin = Math.min(shortsMin, z); shortsMax = Math.max(shortsMax, z);
-      legY += y; legX += Math.abs(x); nLeg++;
-    }
     if (v > BAND.sock[0] && v < BAND.sock[1]) sockTop = Math.max(sockTop, z);
   }
   kitGeo.setAttribute('aTrim', new THREE.BufferAttribute(trim, 2));
   kitGeo.setAttribute('aBind', new THREE.BufferAttribute(pos.array.slice(), 3));
   return {
-    kit: { legX: legX / nLeg, legY: legY / nLeg, shortsZ: [shortsMin, shortsMax], sockTop,
-           collar: collar.c, cuffs: cuffs.map(c => c.c), loops: loops.length },
+    kit: { sockTop, collar: collar.c, cuffs: cuffs.map(c => c.c), loops: loops.length },
   };
 }
 
@@ -521,19 +516,15 @@ const KIT_FRAG = /* glsl */`
   {
     float band = vKitUv.y;
     float isShirt = step(band, ${BAND.shirt[1]});
-    float isShorts = step(${BAND.shorts[0]}, band) * step(band, ${BAND.shorts[1]});
     float isSock = step(${BAND.sock[0]}, band) * step(band, ${BAND.sock[1]});
     vec3 p = vBind;
     float fwC = fwidth(vTrim.x) + 2e-4, fwF = fwidth(vTrim.y) + 2e-4;
     float collar = (1.0 - smoothstep(0.021 - fwC, 0.021 + fwC, vTrim.x)) * isShirt;
     float cuff = (1.0 - smoothstep(0.030 - fwF, 0.030 + fwF, vTrim.y)) * isShirt;
-    // shorts: a stripe down the outer seam and a hem band
-    float ang = atan(p.y - uLegY, abs(p.x) - uLegX);
-    float seam = (1.0 - smoothstep(0.10, 0.19, abs(ang))) * step(0.03, abs(p.x) - uLegX) * isShorts;
-    float hem = (1.0 - smoothstep(uShortsZ.x + 0.014, uShortsZ.x + 0.026, p.z)) * isShorts;
+    // (the shorts' seam stripe and hem band are painted into the atlas)
     // socks: turnover at the top
     float sockBand = smoothstep(uSockTop - 0.070, uSockTop - 0.058, p.z) * isSock;
-    float trim = max(max(collar, cuff), max(max(seam, hem), sockBand));
+    float trim = max(max(collar, cuff), sockBand);
     diffuseColor.rgb = mix(diffuseColor.rgb, uTrim, trim * uTrimOn);
   }
 `;
@@ -543,7 +534,7 @@ export function patchKitMaterial(mat, uniforms) {
     shader.vertexShader = 'attribute vec3 aBind; attribute vec2 aTrim;\nvarying vec3 vBind; varying vec2 vTrim; varying vec2 vKitUv;\n'
       + shader.vertexShader.replace('#include <uv_vertex>',
         '#include <uv_vertex>\n  vBind = aBind; vTrim = aTrim; vKitUv = uv;');
-    shader.fragmentShader = 'uniform vec3 uTrim; uniform float uLegX, uLegY, uSockTop, uTrimOn; uniform vec2 uShortsZ;\nvarying vec3 vBind; varying vec2 vTrim; varying vec2 vKitUv;\n'
+    shader.fragmentShader = 'uniform vec3 uTrim; uniform float uSockTop, uTrimOn;\nvarying vec3 vBind; varying vec2 vTrim; varying vec2 vKitUv;\n'
       + shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n' + KIT_FRAG);
   };
   mat.customProgramCacheKey = () => 'sv-kit';
