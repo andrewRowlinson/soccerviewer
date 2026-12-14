@@ -2350,20 +2350,23 @@ function kitTexture(shirt, shorts, sock, hands, number, ink = null) {
     g.fillStyle = ink;
     g.textAlign = 'center'; g.textBaseline = 'middle';
     // placement follows the kit's atlas: the torso unwraps around the
-    // spine at u=0.750 (back panel u 0.65-0.85), v runs from the collar
-    // (0.02) to the hem (0.33), so v=0.12 is between the shoulder blades.
-    // Over-wide numbers condense (x-scale only) rather than shrink, so
-    // digit height matches on "9" and "23" and neither wraps onto the
-    // sleeves.
+    // spine at u=0.750 (the back between the sleeves spans u 0.59-0.91),
+    // v runs from the collar (0.02) to the hem (0.33), so v=0.12 is between
+    // the shoulder blades. A texel there is twice as tall as it is wide
+    // (1.0 m per u, 2.05 m per v on the mesh), so the glyphs are drawn
+    // twice as wide to keep their proportions on the shirt. Over-wide
+    // numbers condense (x-scale only) rather than shrink, so digit height
+    // matches on "9" and "23" and neither wraps onto the sleeves.
+    const ASPECT = 2.0;
     const draw = (num, cx, cy, size, maxW) => {
       g.font = `900 ${size}px system-ui`;
-      const w = g.measureText(num).width;
-      const sx = w > maxW ? maxW / w : 1;
+      const w = g.measureText(num).width * ASPECT;
+      const sx = (w > maxW ? maxW / w : 1) * ASPECT;
       g.save(); g.translate(cx, cy); g.scale(sx, 1);
       g.fillText(num, 0, 0); g.restore();
     };
     draw(number, Math.round(0.750 * W), Math.round(0.12 * H),
-         Math.round(0.14 * H), Math.round(0.15 * W));                // back
+         Math.round(0.14 * H), Math.round(0.28 * W));                // back
     // no chest number — real kits carry the front number on the shorts,
     // which needs the shorts-band UV orientation measured first
   }
