@@ -1506,8 +1506,9 @@ function fit() {
   renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
 }
 fit(); addEventListener('resize', fit);
+const hooks = [];   // per-frame extensions, called after the clip logic, before the render
 window.__viewer = { scene, camera, controls, renderer, throwsBySlot, slotByPid,
-                    actionsBySlot, possessionSpans, ghostBySlot };
+                    actionsBySlot, possessionSpans, ghostBySlot, hooks };
 // animation-state probe: __viewer.probe(playerId) — what is this rig doing
 // RIGHT NOW (clip, playback rate, smoothed pace, active one-shot)? Fill in
 // players/frame getters where they exist; wired fully once players build.
@@ -1865,6 +1866,16 @@ let bodyMeasure;                          // bind-pose measurements for the shad
     for (const s of skeletons) { s.bones.push(bone); s.boneInverses.push(inverse); s.init(); }
     boneIndex.set(sb.name, skeleton.bones.length - 1);
   }
+  // the rest pose per bone (rotation and position in rig space): the
+  // reference pose.js retargets from
+  const restBones = {};
+  clipsGlb.scene.traverse(o => {
+    if (!o.isBone) return;
+    const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
+    o.matrixWorld.decompose(pos, quat, scl);
+    restBones[o.name] = { quat, pos, parent: o.parent.isBone ? o.parent.name : null };
+  });
+  window.__viewer.restBones = restBones;
 
   const v = new THREE.Vector3();
   const replaced = new Set();
@@ -2602,6 +2613,19 @@ const players = roster.map((p, pIdx) => {
 applyKits();
 
 window.__viewer.players = players;
+
+// pose-driven players (prototype): ?pose loads SkillCorner body-pose joints
+// for this match (?pose=<url> for another file), &dots shows the smoothed
+// joints that drive the bones, &poseabs places bodies at the pose data's
+// own coordinates instead of on the track, &posetest transplants the
+// file's players onto this match's visible players to check the
+// retargeting anywhere
+if (PARAMS.has('pose')) {
+  import('./pose.js').then(m => m.startPose(window.__viewer, {
+    url: PARAMS.get('pose') || m.SAMPLE_URL, scale: SCALE,
+    dots: PARAMS.has('dots'), test: PARAMS.has('posetest'), anchor: !PARAMS.has('poseabs') }))
+    .catch(e => console.error('[pose]', e));
+}
 
 let renderTeams = () => {};
 // kit swatches: clicking a team name opens the colour input sitting
@@ -3723,6 +3747,12 @@ renderer.setAnimationLoop(() => {
     }
   }
   tickHeli(dt, sought, heliOn, mid);
+
+  if (hooks.length) {
+    const fid = win.frameIds[i0] + (win.frameIds[i1] - win.frameIds[i0]) * k;
+    const ctx = { dt, frameId: fid, playing, speed, players, slotByPid, scene };
+    for (const h of hooks) h(ctx);
+  }
 
   controls.update();
   clampAbovePitch();
