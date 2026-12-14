@@ -73,7 +73,7 @@
   <div><b>moments</b> <span class="k">jump to goals, shots &amp; set pieces</span></div>
   <div><b>raw</b> <span class="k">tracked data verbatim — no ball leash, kicks may miss</span></div>
   <div><b>names</b> <span class="k">label every player; hovering a player names them too</span></div>
-  <div><span style="color:#00F5D4">▼</span> <span class="k">camera saw them</span> ·
+  <div id="helpIcons"><span style="color:#00F5D4">▼</span> <span class="k">camera saw them</span> ·
        <span style="color:#FF7043">×</span> <span class="k">extrapolated guess</span></div>
   <div><span class="k">colour swatches by the team names recolour the kits</span></div>
   <div class="k" style="margin-top:8px">Data stays on this device — nothing you load leaves your browser.</div>
@@ -2365,6 +2365,13 @@ function kitTexture(shirt, shorts, sock, hands, number, ink = null) {
 // camera-detected, red-orange × = extrapolated. Colour-blind safe: the hues
 // differ under deutan simulation, the shapes differ, and the dark outlines
 // carry the edge against grass (no saturated hue clears 3:1 on mid-green).
+// With a body-pose file loaded (?pose) the marker says what the data gives:
+// a green double chevron while the body pose is driven from it, a yellow ▼
+// while only the position is; the × is unchanged. Shape and hue both
+// change, so the three states hold up without colour.
+const ICON_TRACKED = '#00F5D4';
+const ICON_POSITION = new THREE.Color('#FFD54F');
+const ICON_POSED = new THREE.Color('#00E676');
 function iconTexture(draw) {
   const c = document.createElement('canvas');
   c.width = c.height = 64;
@@ -2373,11 +2380,19 @@ function iconTexture(draw) {
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
-const trackedTex = iconTexture(g => {
-  g.fillStyle = '#00F5D4';
+const trackedTex = iconTexture(g => {   // white: the sprite's material colour tints it
+  g.fillStyle = '#FFFFFF';
   g.strokeStyle = 'rgba(0,0,0,0.55)'; g.lineWidth = 6; g.lineJoin = 'round';
   g.beginPath(); g.moveTo(10, 14); g.lineTo(54, 14); g.lineTo(32, 52); g.closePath();
   g.stroke(); g.fill();
+});
+const posedTex = iconTexture(g => {     // double chevron, white like trackedTex
+  g.fillStyle = '#FFFFFF';
+  g.strokeStyle = 'rgba(0,0,0,0.55)'; g.lineWidth = 6; g.lineJoin = 'round';
+  for (const y of [4, 34]) {
+    g.beginPath(); g.moveTo(10, y); g.lineTo(54, y); g.lineTo(32, y + 26); g.closePath();
+    g.stroke(); g.fill();
+  }
 });
 const guessTex = iconTexture(g => {
   // bold × — a '?' glyph is too thin at pitch zoom
@@ -2461,9 +2476,9 @@ function makeNameSprite(pl) {
   s.scale.set(1.15, 0.29, 1);
   return s;
 }
-function makeIcon(tex) {
+function makeIcon(tex, color = '#FFFFFF') {
   const s = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: tex, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }));
+    map: tex, color, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }));
   s.scale.set(0.36, 0.36, 1);
   // anchor at the head, then offset in screen space (center < 0 hangs the
   // anchor below the quad). A world-space y offset projects onto the body
@@ -2601,9 +2616,10 @@ const players = roster.map((p, pIdx) => {
   model.traverse(o => {
     if (o.isBone && (o.name === 'neck' || o.name === 'middle' || o.name === 'head')) bones[o.name] = o;
   });
-  const icoTracked = makeIcon(trackedTex), icoGuess = makeIcon(guessTex);
-  rig.add(icoTracked, icoGuess);
-  return { rig, mixer, action, bones, icoTracked, icoGuess, clipKey: 'idle',
+  const icoTracked = makeIcon(trackedTex, ICON_TRACKED), icoGuess = makeIcon(guessTex),
+        icoPosed = makeIcon(posedTex, ICON_POSED);
+  rig.add(icoTracked, icoGuess, icoPosed);
+  return { rig, mixer, action, bones, icoTracked, icoGuess, icoPosed, clipKey: 'idle',
            slot: pIdx + 1,
            yaw: 0, ema: 0, vx: 0, vz: 0, ox: 0, oz: 0, pendingTurn: 0, switchedAt: 0,
            gk: p.gk, retreat: false, turned: false,
@@ -2624,6 +2640,14 @@ if (PARAMS.has('pose')) {
   import('./pose.js').then(m => m.startPose(window.__viewer, {
     url: PARAMS.get('pose') || m.SAMPLE_URL, scale: SCALE,
     dots: PARAMS.has('dots'), test: PARAMS.has('posetest'), anchor: !PARAMS.has('poseabs') }))
+    .then(() => {   // the legend follows the ▼'s new meaning
+      const h = document.getElementById('helpIcons');
+      if (h) h.innerHTML = '<svg width="11" height="14" viewBox="0 0 64 64" style="vertical-align:-2px" aria-hidden="true">'
+        + '<polygon points="10,4 54,4 32,30" fill="#00E676"/><polygon points="10,34 54,34 32,60" fill="#00E676"/></svg> '
+        + '<span class="k">body pose from the data</span> · '
+        + '<span style="color:#FFD54F">▼</span> <span class="k">position only</span> · '
+        + '<span style="color:#FF7043">×</span> <span class="k">extrapolated guess</span>';
+    })
     .catch(e => console.error('[pose]', e));
 }
 
@@ -2689,16 +2713,30 @@ function showPlayer(pl, det, dt) {
   // smoothed: the 10 fps detected flag flaps at coverage edges, so the two
   // icons crossfade instead of popping
   pl.det += ((det ? 1 : 0) - pl.det) * Math.min(dt * 5, 1);
+  // with a pose file loaded: the green double chevron while this body's
+  // pose comes from the data, the ▼ (yellow then) while only its position
+  // does; crossfaded like det, since joints come and go from frame to frame
+  // (read a frame late: the driver runs after the clip logic)
+  const poseDrv = window.__viewer.pose;
+  let posed = 0;
+  if (poseDrv) {
+    if (!pl.poseTint) { pl.poseTint = true; pl.icoTracked.material.color.copy(ICON_POSITION); }
+    posed = pl.posed = (pl.posed ?? 0) + ((poseDrv.posedNow.has(pl.slot) ? 1 : 0) - (pl.posed ?? 0)) * Math.min(dt * 5, 1);
+  }
   const a = Math.min(1, (performance.now() - pl.appearAt) / 400);
   for (const m of pl.mats) { m.transparent = a < 1; m.opacity = a; }
-  pl.icoTracked.material.opacity = a * Math.max(0, (pl.det - 0.4) / 0.6) * 0.85;
+  const seen = a * Math.max(0, (pl.det - 0.4) / 0.6);
+  pl.icoTracked.material.opacity = seen * (1 - posed) * 0.85;
+  pl.icoPosed.material.opacity = seen * posed * 0.9;
   pl.icoGuess.material.opacity = a * Math.max(0, (0.6 - pl.det) / 0.6) * 0.9;
   pl.icoTracked.visible = pl.icoTracked.material.opacity > 0.03;
+  pl.icoPosed.visible = pl.icoPosed.material.opacity > 0.03;
   pl.icoGuess.visible = pl.icoGuess.material.opacity > 0.03;
   // past 50 m the icons grow with distance to stay readable at pitch zoom
   const dist = camera.position.distanceTo(pl.rig.position);
   const is = 0.36 * Math.max(1, dist / 50);
   pl.icoTracked.scale.set(is, is, 1);
+  pl.icoPosed.scale.set(is, is, 1);
   pl.icoGuess.scale.set(is, is, 1);
   if (namesOn) {
     if (!pl.nameSprite) { pl.nameSprite = makeNameSprite(pl); pl.rig.add(pl.nameSprite); }
