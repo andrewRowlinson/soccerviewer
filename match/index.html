@@ -2005,6 +2005,17 @@ scene.add(camMesh);
 const ball = ballGlb.scene;
 ball.scale.setScalar(1.6);           // oversized so it reads at pitch zoom
 const BALL_R = 0.11 * 1.6;           // visual radius (centre-pivot GLB)
+// a held ball keeps clear of these body spheres: [bone, lift along it, radius]
+const HOLD_CLEAR = [['middle', 0.10, 0.17], ['neck', 0.16, 0.11], ['body', 0.04, 0.16]];
+const FOREARM = 0.27;                // elbow to wrist, m (the body's; no hand bone to read)
+const glueA = new THREE.Vector3(), glueB = new THREE.Vector3();
+// the wrist: the forearm bone's far end. Arm bones point up the limb (local
+// +z runs from the elbow toward the shoulder), so the hand is at -z
+function wristOf(bone, out) {
+  bone.getWorldPosition(out);
+  bone.getWorldQuaternion(contactQ);
+  return out.addScaledVector(contactUp.set(0, 0, -1).applyQuaternion(contactQ), FOREARM);
+}
 ball.traverse(o => { if (o.isMesh) { o.castShadow = true; o.material.roughness = 0.45; } });
 scene.add(ball);
 window.__viewer.ball = ball;
@@ -2616,7 +2627,8 @@ const players = roster.map((p, pIdx) => {
   action.play();
   const bones = {};   // contact-magnet anchors (see CONTACT_POINT) and the head
   model.traverse(o => {
-    if (o.isBone && (o.name === 'neck' || o.name === 'middle' || o.name === 'head')) bones[o.name] = o;
+    if (o.isBone && (o.name === 'neck' || o.name === 'middle' || o.name === 'head' || o.name === 'body'
+                     || o.name === 'left_elbow' || o.name === 'right_elbow')) bones[o.name] = o;
   });
   const icoTracked = makeIcon(trackedTex, ICON_TRACKED), icoGuess = makeIcon(guessTex),
         icoPosed = makeIcon(posedTex, ICON_POSED);
@@ -3536,21 +3548,53 @@ renderer.setAnimationLoop(() => {
   if (!leashHeld) leashD = Infinity;   // next capture starts fresh from wherever the ball is
 
   // ball-in-hands: from carry through wind-up to release the ball rides with
-  // the throw-taker — the tracked ball is missing or stale through this
+  // the throw-taker — the tracked ball is missing or stale through this.
+  // It sits where his hands are: the far ends of the forearm bones (the
+  // clip skeleton has no hand bones), half a ball ahead of them since the
+  // palms cradle it from behind, and never inside the chest or the head.
+  // Read off the pose, so the carry, the hold and the whole wind-up place
+  // it for any body — a fixed offset tuned on one body put the ball in the
+  // next body's stomach
   throwGlue = null;
   if (glueEv) {
     const t = glueEv;
     const pl = players[t.slot - 1];
     if (pl.rig.visible) {
-    // carried in front of the chest, then rising with the wind-up so the
-    // ball tracks the hands
-    const wu = THREE.MathUtils.clamp(
-      (frame - (t.seq - THROW_PRE)) / THROW_PRE, 0, 1);
-    const lift = wu * wu * (3 - 2 * wu);
-    const fwd = 0.32 * (1 - lift * 0.6);   // tucks back overhead
-    throwGlue = { x: pl.rig.position.x + Math.sin(pl.yaw) * fwd,
-                  z: pl.rig.position.z + Math.cos(pl.yaw) * fwd,
-                  y: 1.15 + lift * 0.95 };
+      const lf = pl.bones.left_elbow, rf = pl.bones.right_elbow;
+      if (lf && rf) {
+        wristOf(lf, glueA); wristOf(rf, glueB);
+        glueA.add(glueB).multiplyScalar(0.5);
+        glueA.x += Math.sin(pl.yaw) * BALL_R * 0.5;
+        glueA.z += Math.cos(pl.yaw) * BALL_R * 0.5;
+        // no-clip against the chest, the head and the pelvis: resolved along
+        // the facing, forward in front of the body and back behind the head
+        // (the wind-up), never up, so the ball stays at the hands' height
+        const fx = Math.sin(pl.yaw), fz = Math.cos(pl.yaw);
+        for (const [name, lift, bodyR] of HOLD_CLEAR) {
+          const b = pl.bones[name];
+          b.getWorldPosition(glueB); b.getWorldQuaternion(contactQ);
+          glueB.addScaledVector(contactUp.set(0, 0, 1).applyQuaternion(contactQ), lift);
+          const sep = bodyR + BALL_R;
+          glueB.subVectors(glueA, glueB);                     // sphere centre -> ball
+          if (glueB.lengthSq() >= sep * sep) continue;
+          const along = glueB.x * fx + glueB.z * fz;
+          const perp2 = glueB.lengthSq() - along * along;
+          if (perp2 >= sep * sep) continue;
+          const want = Math.sqrt(sep * sep - perp2) * (along < 0 ? -1 : 1);
+          glueA.x += (want - along) * fx; glueA.z += (want - along) * fz;
+        }
+        throwGlue = { x: glueA.x, y: Math.max(glueA.y, BALL_R), z: glueA.z };
+      } else {
+        // no forearm bones (another skeleton): the old fixed path, carried in
+        // front of the chest and rising with the wind-up
+        const wu = THREE.MathUtils.clamp(
+          (frame - (t.seq - THROW_PRE)) / THROW_PRE, 0, 1);
+        const lift = wu * wu * (3 - 2 * wu);
+        const fwd = 0.32 * (1 - lift * 0.6);
+        throwGlue = { x: pl.rig.position.x + Math.sin(pl.yaw) * fwd,
+                      z: pl.rig.position.z + Math.cos(pl.yaw) * fwd,
+                      y: 1.15 + lift * 0.95 };
+      }
     }
   }
   if (throwGlue) {
