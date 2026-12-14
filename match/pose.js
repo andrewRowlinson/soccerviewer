@@ -177,7 +177,8 @@ export class PoseDriver {
     }
     this.state = new Map();                                     // slot -> { sm, lastT, ground, w, bones, ... }
     this.posedNow = new Set();
-    this.dots = dots ? new PoseDots(viewer.scene, 32) : null;
+    this.dots = null; this.dotsMesh = null;                      // joint spheres, behind the bar's "pose" switch
+    if (dots) this.setDots(true);
     this.clock = 0;
     this.hold = null;                                           // a pose frame to freeze on (debugging)
     this.stats = { frames: 0, posed: 0 };
@@ -195,6 +196,19 @@ export class PoseDriver {
     const a = this.data.frames.get(p0)?.get(pid), b = this.data.frames.get(p0 + 1)?.get(pid);
     if (a && b) { const o = new Float32Array(NJ * 3); for (let i = 0; i < o.length; i++) o[i] = a[i] + (b[i] - a[i]) * t; return o; }
     return a || b || null;
+  }
+
+  // the joint spheres (hands, feet, pelvis...) that drive the bones: built on
+  // first use, hidden when switched off, so apply() can keep testing this.dots
+  setDots(on) {
+    if (on) {
+      this.dotsMesh ??= new PoseDots(this.v.scene, 32);
+      this.dotsMesh.mesh.visible = true;
+      this.dots = this.dotsMesh;
+    } else if (this.dots) {
+      this.dots.mesh.visible = false;
+      this.dots = null;
+    }
   }
 
   apply(ctx) {

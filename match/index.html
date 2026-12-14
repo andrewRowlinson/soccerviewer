@@ -92,6 +92,8 @@
     <input id="names" type="checkbox"> names</label>
   <label id="camlbl" title="dim what the broadcast camera could not see — those players are extrapolated guesses">
     <input id="cam" type="checkbox"> camera</label>
+  <label id="poselbl" style="display:none" title="spheres at the joints the pose file gives — hands, feet, pelvis, head… — the ones driving the bones">
+    <input id="pose" type="checkbox"> pose</label>
 </div>
 <div id="views">
   <button id="homeBtn" title="all matches — back to the landing page">⌂</button>
@@ -2365,7 +2367,7 @@ function kitTexture(shirt, shorts, sock, hands, number, ink = null) {
 // camera-detected, red-orange × = extrapolated. Colour-blind safe: the hues
 // differ under deutan simulation, the shapes differ, and the dark outlines
 // carry the edge against grass (no saturated hue clears 3:1 on mid-green).
-// With a body-pose file loaded (?pose) the marker says what the data gives:
+// With a pose file driving the players the marker says what the data gives:
 // a green double chevron while the body pose is driven from it, a yellow ▼
 // while only the position is; the × is unchanged. Shape and hue both
 // change, so the three states hold up without colour.
@@ -2636,19 +2638,34 @@ window.__viewer.players = players;
 // own coordinates instead of on the track, &posetest transplants the
 // file's players onto this match's visible players to check the
 // retargeting anywhere
-if (PARAMS.has('pose')) {
-  import('./pose.js').then(m => m.startPose(window.__viewer, {
-    url: PARAMS.get('pose') || m.SAMPLE_URL, scale: SCALE,
-    dots: PARAMS.has('dots'), test: PARAMS.has('posetest'), anchor: !PARAMS.has('poseabs') }))
-    .then(() => {   // the legend follows the ▼'s new meaning
-      const h = document.getElementById('helpIcons');
-      if (h) h.innerHTML = '<svg width="11" height="14" viewBox="0 0 64 64" style="vertical-align:-2px" aria-hidden="true">'
-        + '<polygon points="10,4 54,4 32,30" fill="#00E676"/><polygon points="10,34 54,34 32,60" fill="#00E676"/></svg> '
-        + '<span class="k">body pose from the data</span> · '
-        + '<span style="color:#FFD54F">▼</span> <span class="k">position only</span> · '
-        + '<span style="color:#FF7043">×</span> <span class="k">extrapolated guess</span>';
+// body pose from a SkillCorner pose file: used whenever one exists for this
+// match (pose/<match id>.jsonl.gz beside the pages, or ?pose=<url>; a bare
+// ?pose takes the bundled sample). While it drives the players the "pose"
+// switch in the bar shows the spheres at the joints the file gives, the
+// ones driving the bones (&dots starts them on), and the legend follows
+// the markers' new meaning.
+{
+  const poseBox = document.getElementById('pose'), poseLbl = document.getElementById('poselbl');
+  poseBox.checked = PARAMS.has('dots');
+  const helpIcons = document.getElementById('helpIcons');
+  const poseLegend = '<svg width="11" height="14" viewBox="0 0 64 64" style="vertical-align:-2px" aria-hidden="true">'
+    + '<polygon points="10,4 54,4 32,30" fill="#00E676"/><polygon points="10,34 54,34 32,60" fill="#00E676"/></svg> '
+    + '<span class="k">body pose from the data</span> · '
+    + '<span style="color:#FFD54F">▼</span> <span class="k">position only</span> · '
+    + '<span style="color:#FF7043">×</span> <span class="k">extrapolated guess</span>';
+  const poseUrl = PARAMS.get('pose') || new URL(`../pose/${MATCH_DIR}.jsonl.gz`, location.href).href;
+  const start = url => import('./pose.js')
+    .then(m => m.startPose(window.__viewer, {
+      url: url || m.SAMPLE_URL, scale: SCALE, dots: poseBox.checked,
+      test: PARAMS.has('posetest'), anchor: !PARAMS.has('poseabs') }))
+    .then(driver => {
+      poseBox.onchange = () => driver.setDots(poseBox.checked);
+      poseLbl.style.display = '';
+      if (helpIcons) helpIcons.innerHTML = poseLegend;
     })
     .catch(e => console.error('[pose]', e));
+  if (PARAMS.has('pose')) start(PARAMS.get('pose'));
+  else fetch(poseUrl, { method: 'HEAD' }).then(r => { if (r.ok) start(poseUrl); }, () => {});
 }
 
 let renderTeams = () => {};
@@ -2713,10 +2730,10 @@ function showPlayer(pl, det, dt) {
   // smoothed: the 10 fps detected flag flaps at coverage edges, so the two
   // icons crossfade instead of popping
   pl.det += ((det ? 1 : 0) - pl.det) * Math.min(dt * 5, 1);
-  // with a pose file loaded: the green double chevron while this body's
-  // pose comes from the data, the ▼ (yellow then) while only its position
-  // does; crossfaded like det, since joints come and go from frame to frame
-  // (read a frame late: the driver runs after the clip logic)
+  // with a pose file driving the players: the green double chevron while
+  // this body's pose comes from the data, the ▼ (yellow then) while only
+  // its position does; crossfaded like det, since joints come and go from
+  // frame to frame (read a frame late: the driver runs after the clip logic)
   const poseDrv = window.__viewer.pose;
   let posed = 0;
   if (poseDrv) {
