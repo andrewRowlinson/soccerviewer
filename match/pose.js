@@ -22,21 +22,22 @@
 // three quarters of the player-frames of a phase carry them), so a pose
 // blends in over 0.15 s and, when it drops out, the last one is held and
 // blends back to the clip over 0.4 s.
+//
+// Sources: a file at a URL is loaded whole (the 12 s sample, ?pose=<url>);
+// a match's converted pose cache in OPFS (pose-store.js, written by the
+// landing page) is read by window around the playhead, so a full match of
+// 45 million joint observations costs a few MB of memory.
 import * as THREE from 'three';
 import NAT from './assets/natural_pose.json';
-
-export const JOINTS = ['nose', 'neck', 'lEye', 'rEye', 'lEar', 'rEar', 'lShoulder', 'rShoulder',
-  'lElbow', 'rElbow', 'lWrist', 'rWrist', 'lThumb', 'rThumb', 'lPinky', 'rPinky', 'midHip', 'lHip',
-  'rHip', 'lKnee', 'rKnee', 'lAnkle', 'rAnkle', 'lHeel', 'rHeel', 'lBigToe', 'rBigToe', 'lSmallToe', 'rSmallToe'];
+import { JOINTS, NJ, POSE_PER_TRACKING, openPoseStore } from './pose-store.js';
+export { JOINTS };
 const JI = Object.fromEntries(JOINTS.map((n, i) => [n, i]));
-const NJ = JOINTS.length;
 // the page's CSP allows same-origin fetches only, so a pose file must be
 // served beside the app: for the prototype, dropped into dist/pose/ after
 // the build (never public/, which ships). The sample is
 // data/bodypose/sample_1925299_phase406.jsonl.gz in SkillCorner/opendata
 export const SAMPLE_URL = new URL('../pose/sample_1925299_phase406.jsonl.gz', location.href).href;
 
-const POSE_PER_TRACKING = 2.5;
 const SMOOTH_TAU = 0.05;        // s, joint EMA
 const GROUND_TAU = 0.5;         // s, grounding offset EMA
 const ANKLE_TO_SOLE = 0.088;    // m, the model's ankle joint above its boot sole (idle: ankle 0.092, sole 0.004)
@@ -77,6 +78,46 @@ export async function loadPoseFile(url, scale = 1, onStatus = () => {}) {
   const ids = [...frames.keys()].sort((a, b) => a - b);
   onStatus(`pose: ${ids.length} frames, ${nObs} joints`);
   return { frames, first: ids[0], last: ids[ids.length - 1], players: new Set([...frames.values()].flatMap(m => [...m.keys()])) };
+}
+
+// ---- sources: where the frames come from ---------------------------------------------------
+// frame(p) gives Map(player_id -> joints) for pose frame p, or undefined;
+// ensure(p) hears the playhead every frame
+// a whole file in memory: the sample, or ?pose=<url>
+class MemorySource {
+  constructor(data) {
+    this.frames = data.frames; this.first = data.first; this.last = data.last; this.players = data.players;
+    this.kind = 'file';
+  }
+  frame(p) { return this.frames.get(p); }
+  ensure() {}
+}
+// the match's cache in OPFS (pose-store.js), read by window: BLOCK frames
+// from a quarter-block behind the playhead, read again once it comes within
+// MARGIN of the window's end or leaves the window (a seek). One read at a
+// time; until it lands the frames are simply not there, and the poses blend
+// in when they arrive.
+const BLOCK = 1000, MARGIN = 250;          // pose frames: 40 s and 10 s
+class StoreSource {
+  constructor(store) {
+    this.store = store; this.first = store.meta.first; this.last = store.meta.last;
+    this.players = new Set(store.meta.players);
+    this.kind = 'cache';
+    this.cache = new Map(); this.lo = Infinity; this.hi = -Infinity;    // frames in [lo, hi] are loaded
+    this.pending = null; this.reads = 0;
+  }
+  frame(p) { return this.cache.get(p); }
+  ensure(p) {
+    if (this.pending || !Number.isFinite(p)) return;
+    if (p >= this.lo && p <= this.hi - MARGIN) return;
+    const from = Math.max(this.first, Math.floor(p) - (BLOCK >> 2));
+    const to = Math.min(this.last, from + BLOCK);
+    this.pending = this.store.read(from, to).then(m => {
+      this.cache = m; this.reads++;
+      this.lo = from <= this.first ? -Infinity : from;   // nothing lies before the file's first frame
+      this.hi = to >= this.last ? Infinity : to;         // or after its last
+    }, e => console.warn('[pose] cache read failed', e)).finally(() => { this.pending = null; });
+  }
 }
 
 // ---- anatomical frames -------------------------------------------------------------------
@@ -163,8 +204,8 @@ function naturalLandmarks() {
 
 // ---- the driver ------------------------------------------------------------------------------
 export class PoseDriver {
-  constructor(viewer, data, { dots = false, test = false, anchor = true } = {}) {
-    this.v = viewer; this.data = data; this.test = test;
+  constructor(viewer, src, { dots = false, test = false, anchor = true } = {}) {
+    this.v = viewer; this.src = src; this.test = test;
     this.anchor = anchor || test;                               // a transplanted pose can only live on its player's spot
     this.natL = naturalLandmarks();
     this.natF = {}; this.natW = {};
@@ -193,7 +234,7 @@ export class PoseDriver {
   // joints for player pid at pose frame p (float): interpolate the neighbours
   sample(pid, p) {
     const p0 = Math.floor(p), t = p - p0;
-    const a = this.data.frames.get(p0)?.get(pid), b = this.data.frames.get(p0 + 1)?.get(pid);
+    const a = this.src.frame(p0)?.get(pid), b = this.src.frame(p0 + 1)?.get(pid);
     if (a && b) { const o = new Float32Array(NJ * 3); for (let i = 0; i < o.length; i++) o[i] = a[i] + (b[i] - a[i]) * t; return o; }
     return a || b || null;
   }
@@ -214,13 +255,14 @@ export class PoseDriver {
   apply(ctx) {
     const { dt, frameId, players, slotByPid } = ctx;
     this.clock += dt;
-    const p = this.hold ?? (this.test ? this.data.first + (this.clock * 25) % (this.data.last - this.data.first)
+    const p = this.hold ?? (this.test ? this.src.first + (this.clock * 25) % (this.src.last - this.src.first)
                                       : frameId * POSE_PER_TRACKING);
+    this.src.ensure(p);
     this.posedNow.clear();
     this.lastFrameId = frameId; this.lastPoseFrame = p;
     this.stats.frames++;
     if (this.dots) this.dots.begin();
-    const F0 = this.data.frames.get(Math.floor(p)), F1 = this.data.frames.get(Math.floor(p) + 1);
+    const F0 = this.src.frame(Math.floor(p)), F1 = this.src.frame(Math.floor(p) + 1);
     const pids = new Set([...(F0?.keys() || []), ...(F1?.keys() || [])]);
     let testIdx = 0;
     for (const pid of pids) {
@@ -367,12 +409,20 @@ class PoseDots {
 }
 
 // ---- entry point -----------------------------------------------------------------------------
-export async function startPose(viewer, { url = SAMPLE_URL, scale = 1, dots = false, test = false, anchor = true,
+// matchId: the match's converted pose cache (the landing page writes it);
+// else url, a pose file loaded whole (the bundled sample by default)
+export async function startPose(viewer, { url = null, matchId = null, scale = 1, dots = false, test = false, anchor = true,
                                            onStatus = s => console.log('[pose]', s) } = {}) {
-  const data = await loadPoseFile(url, scale, onStatus);
-  const driver = new PoseDriver(viewer, data, { dots, test, anchor });
+  let src;
+  if (matchId) {
+    onStatus('opening the cached pose data');
+    const store = await openPoseStore(matchId, scale);
+    src = new StoreSource(store);
+    onStatus(`pose cache: ${store.meta.records} poses over ${store.indexed} frames, ${(store.bytes / 1048576).toFixed(1)} MB`);
+  } else src = new MemorySource(await loadPoseFile(url || SAMPLE_URL, scale, onStatus));
+  const driver = new PoseDriver(viewer, src, { dots, test, anchor });
   viewer.pose = driver;
   viewer.hooks.push(ctx => driver.apply(ctx));
-  onStatus(`pose driver on: frames ${data.first}..${data.last} (tracking ${(data.first / POSE_PER_TRACKING).toFixed(0)}..${(data.last / POSE_PER_TRACKING).toFixed(0)}), ${data.players.size} players${test ? ', TEST transplant' : ''}`);
+  onStatus(`pose driver on (${src.kind}): frames ${src.first}..${src.last} (tracking ${(src.first / POSE_PER_TRACKING).toFixed(0)}..${(src.last / POSE_PER_TRACKING).toFixed(0)}), ${src.players.size} players${test ? ', TEST transplant' : ''}`);
   return driver;
 }

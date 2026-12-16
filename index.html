@@ -22,6 +22,7 @@
   .slot { flex: 1; background: #1c222b; border: 1px solid #2c3440; border-radius: 8px;
           padding: 10px 12px; min-height: 3.2em; }
   .slot b { display: block; font-size: 13px; color: #cdd6e0; }
+  .slot b .muted { font-weight: 400; }
   .slot .state { font-size: 12.5px; color: #8ab; }
   .slot.ok { border-color: #2f6b45; }
   .slot.ok .state { color: #7fc79b; }
@@ -58,13 +59,15 @@
   <p><span class="privacy">Files are converted and cached on your device.</span></p>
   <div id="drop">
     <p><b>Drop files or a folder here</b> <span class="muted">(or click to browse)</span></p>
-    <p class="muted">match .json + tracking .jsonl + events .csv needed. Filenames are identified from the content</p>
+    <p class="muted">match .json + tracking .jsonl + events .csv needed; body pose .jsonl.gz or .zip optional.
+      Files are identified from their content, not their names</p>
     <input id="pick" type="file" multiple hidden>
   </div>
   <div id="slots">
     <div class="slot" id="slot-match"><b>match</b><span class="state">waiting…</span></div>
     <div class="slot" id="slot-tracking"><b>tracking</b><span class="state">waiting…</span></div>
     <div class="slot" id="slot-events"><b>events</b><span class="state">waiting…</span></div>
+    <div class="slot" id="slot-pose"><b>body pose <span class="muted">optional</span></b><span class="state">waiting…</span></div>
   </div>
   <div id="convertRow">
     <button id="convert" class="primary" disabled>Convert &amp; watch</button>
@@ -83,7 +86,10 @@
     <a href="https://github.com/SkillCorner/opendata">SkillCorner/opendata</a>.
     Download a match's three files:
     <code>*_match.json</code>, <code>*_tracking_extrapolated.jsonl</code> and
-    <code>*_dynamic_events.csv</code> and drop them above.</p>
+    <code>*_dynamic_events.csv</code> and drop them above. Body pose (29 joints a player,
+    25 fps) for two of those matches is at
+    <a href="https://huggingface.co/datasets/SkillCorner/opendata-bodypose">SkillCorner/opendata-bodypose</a>:
+    drop a match's <code>*.jsonl.zip</code> with its three files, or on its own once the match is on this device.</p>
 
 
   <footer>
@@ -96,23 +102,69 @@
 </main>
 <script type="module">
 import { identify, convertMatch, cachedMatches, deleteCached,
-         readCached } from './match/convert.js';
+         readCached, rosterIdsOf } from './match/convert.js';
+import { sniffPose, convertPose } from './match/pose-store.js';
 
 const $ = id => document.getElementById(id);
 const fmtMB = n => (n / 1048576).toFixed(0) + ' MB';
 
-const slots = { match: null, tracking: null, events: null };
+const slots = { match: null, tracking: null, events: null, pose: null };
 const slotState = (kind, cls, msg) => {
   const el = $('slot-' + kind);
   el.className = 'slot' + (cls ? ' ' + cls : '');
   el.querySelector('.state').textContent = msg;
 };
 
-function updateConvert() {
-  $('convert').disabled = !(slots.match && slots.tracking && slots.events);
+// a body-pose file names no match, so one dropped on its own goes to the
+// cached match whose roster holds its players: poseTarget, once found
+let poseTarget = null, convertGen = 0;
+async function updateConvert() {
+  const btn = $('convert'), gen = ++convertGen;
+  poseTarget = null;
+  if (slots.match && slots.tracking && slots.events) {
+    btn.textContent = slots.pose ? 'Convert & watch (with body pose)' : 'Convert & watch';
+    btn.disabled = false;
+    return;
+  }
+  btn.textContent = 'Convert & watch';
+  btn.disabled = true;
+  if (!slots.pose || slots.match) return;
+  status('looking for the body-pose file\u2019s match on this device…');
+  const fits = await matchesForPose(slots.pose.pids);
+  if (gen !== convertGen) return;                     // another file arrived meanwhile
+  if (fits.length === 1) {
+    poseTarget = fits[0];
+    btn.textContent = `Add body pose to ${poseTarget.home ?? '?'} v ${poseTarget.away ?? '?'}`;
+    btn.disabled = false;
+    status('');
+  } else if (fits.length) {
+    status('several matches on this device fit the body-pose file — drop its match .json too');
+  } else {
+    status('no match on this device has the body-pose file\u2019s players — drop its match .json, tracking .jsonl and events .csv with it', true);
+  }
+}
+// the cached matches whose roster holds the pose file's players (all but
+// two at most: a stray id, a referee, must not hide the match)
+async function matchesForPose(pids) {
+  const list = await cachedMatches();
+  if (!list.length || !pids.length) return [];
+  const rosters = await rosterIdsOf(list);
+  return list.filter(m => {
+    const r = rosters.get(String(m.id));
+    return r && pids.filter(id => !r.has(id)).length <= Math.min(2, pids.length - 1);
+  });
 }
 
 async function takeFile(file) {
+  // a body-pose file (gzip, zip or plain NDJSON) is streamed later, so only
+  // its head is read now and the File is kept
+  const pose = await sniffPose(file);
+  if (pose) {
+    slots.pose = { file, pids: pose.pids };
+    slotState('pose', 'ok', `✓ ${file.name} (${fmtMB(file.size)}${pose.container === 'plain' ? '' : ', ' + pose.container})`);
+    await updateConvert();
+    return;
+  }
   if (file.size > 900e6) {
     status(`${file.name}: ${fmtMB(file.size)} is larger than expected`, true);
     return;
@@ -120,14 +172,14 @@ async function takeFile(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const id = identify(bytes);
   if (!id.kind) {
-    status(`${file.name}: not a SkillCorner match/tracking/events file (identified by content) — ignored`, true);
+    status(`${file.name}: not a SkillCorner match/tracking/events/body-pose file (identified by content) — ignored`, true);
     return;
   }
   slots[id.kind] = bytes;
   slotState(id.kind, 'ok', id.kind === 'match'
     ? `✓ ${id.json.home_team?.short_name} v ${id.json.away_team?.short_name}`
     : `✓ ${file.name} (${fmtMB(file.size)})`);
-  updateConvert();
+  await updateConvert();
 }
 
 function status(msg, isErr) {
@@ -166,19 +218,35 @@ async function walkDir(dirEntry) {
   }
 }
 
-async function runConvert(m, t, ev, progress) {
+const poseProgress = p => `converting body pose — ${fmtMB(p.inBytes)} of ${fmtMB(p.inTotal)}, `
+  + `${p.frames.toLocaleString()} frames, ${p.records.toLocaleString()} poses`;
+async function runConvert(m, t, ev, progress, pose = null) {
   const meta = await convertMatch(
     { matchBytes: m, trackingBytes: t, eventsBytes: ev }, progress);
+  if (pose) {
+    try {
+      await convertPose(pose.file, meta.id, p => progress(poseProgress(p)));
+    } catch (e) {
+      // the match is cached and watchable without it
+      throw new Error(`body pose not converted (${e?.message || e}); the match itself is on this device`);
+    }
+  }
   location.href = `match/?match=${meta.id}`;   // relative: the app may live under /<repo>/
 }
 $('convert').onclick = async () => {
   $('convert').disabled = true;
   try {
-    await runConvert(slots.match, slots.tracking, slots.events, s => status(s));
+    if (poseTarget && !slots.match) {          // a body-pose file for a match already on this device
+      await convertPose(slots.pose.file, poseTarget.id, p => status(poseProgress(p)));
+      location.href = `match/?match=${poseTarget.id}`;
+      return;
+    }
+    await runConvert(slots.match, slots.tracking, slots.events, s => status(s), slots.pose);
   } catch (e) {
     console.error(e);
     status('conversion failed: ' + (e?.message || e), true);
     $('convert').disabled = false;
+    renderCached();
   }
 };
 
@@ -202,6 +270,7 @@ async function renderCached() {
                  mk('score', `${m.hs ?? '?'}\u2013${m.as ?? '?'}`),
                  document.createTextNode(' ' + (m.away ?? '?')));
     li.append(teams);
+    if (m.pose) li.append(mk('cachedBadge', 'body pose'));
     const act = mk('act', '');
     const watch = document.createElement('a');
     watch.href = `match/?match=${encodeURIComponent(m.id)}`;
@@ -237,7 +306,7 @@ async function renderCached() {
 }
 renderCached();
 
-window.__landing = { takeFile, slots, runConvert };
+window.__landing = { takeFile, slots, runConvert, convertPose, matchesForPose };
 </script>
 </body>
 </html>

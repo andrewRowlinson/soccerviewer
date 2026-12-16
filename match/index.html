@@ -2654,11 +2654,12 @@ window.__viewer.players = players;
 // file's players onto this match's visible players to check the
 // retargeting anywhere
 // body pose from a SkillCorner pose file: used whenever one exists for this
-// match (pose/<match id>.jsonl.gz beside the pages, or ?pose=<url>; a bare
-// ?pose takes the bundled sample). While it drives the players the "pose"
-// switch in the bar shows the spheres at the joints the file gives, the
-// ones driving the bones (&dots starts them on), and the legend follows
-// the markers' new meaning.
+// match (converted with it on the landing page and cached in OPFS beside
+// the parquet, read by frame window; else pose/<match id>.jsonl.gz beside
+// the pages; ?pose=<url> names another file, a bare ?pose the bundled
+// sample). While it drives the players the "pose" switch in the bar shows
+// the spheres at the joints the file gives, the ones driving the bones
+// (&dots starts them on), and the legend follows the markers' new meaning.
 {
   const poseBox = document.getElementById('pose'), poseLbl = document.getElementById('poselbl');
   poseBox.checked = PARAMS.has('dots');
@@ -2669,9 +2670,9 @@ window.__viewer.players = players;
     + '<span style="color:#FFD54F">▼</span> <span class="k">position only</span> · '
     + '<span style="color:#FF7043">×</span> <span class="k">extrapolated guess</span>';
   const poseUrl = PARAMS.get('pose') || new URL(`../pose/${MATCH_DIR}.jsonl.gz`, location.href).href;
-  const start = url => import('./pose.js')
+  const start = (url, matchId = null) => import('./pose.js')
     .then(m => m.startPose(window.__viewer, {
-      url: url || m.SAMPLE_URL, scale: SCALE, dots: poseBox.checked,
+      url: matchId ? null : url || m.SAMPLE_URL, matchId, scale: SCALE, dots: poseBox.checked,
       test: PARAMS.has('posetest'), anchor: !PARAMS.has('poseabs') }))
     .then(driver => {
       poseBox.onchange = () => driver.setDots(poseBox.checked);
@@ -2680,7 +2681,10 @@ window.__viewer.players = players;
     })
     .catch(e => console.error('[pose]', e));
   if (PARAMS.has('pose')) start(PARAMS.get('pose'));
-  else fetch(poseUrl, { method: 'HEAD' }).then(r => { if (r.ok) start(poseUrl); }, () => {});
+  else import('./pose-store.js').then(s => s.hasPose(MATCH_DIR)).then(has => {
+    if (has) start(null, MATCH_DIR);
+    else fetch(poseUrl, { method: 'HEAD' }).then(r => { if (r.ok) start(poseUrl); }, () => {});
+  }, e => console.error('[pose]', e));
 }
 
 let renderTeams = () => {};
