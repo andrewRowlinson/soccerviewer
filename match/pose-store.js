@@ -125,35 +125,48 @@ export function decodedStream(file, info, { onBytes = null, limit = Infinity } =
   return raw;
 }
 
-// the file's first line, decoded; reading stops at the newline, so the
-// container's cut-off tail never has to inflate
-async function firstLine(file, info) {
-  const reader = decodedStream(file, info, { limit: 4 << 20 }).getReader();
+// the file's first line that has players in it, parsed: a match's first
+// frames are empty (frame 0 on, no timestamp, nobody on the pitch yet), so
+// the first line says nothing. The first object at all when no line in the
+// first MBs has players; null when the head is not NDJSON objects. Reading
+// stops as soon as that line is in, so the container's cut-off tail never
+// has to inflate.
+async function firstPlayersLine(file, info) {
+  const reader = decodedStream(file, info, { limit: 8 << 20 }).getReader();
   const td = new TextDecoder();
-  let text = '';
+  let carry = '', first = null, lines = 0;
   try {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
-      text += td.decode(value, { stream: true });
-      const nl = text.indexOf('\n');
-      if (nl >= 0) { text = text.slice(0, nl); break; }
-      if (text.length > 16 << 20) break;
+      carry += td.decode(value, { stream: true });
+      let s = 0, nl;
+      while ((nl = carry.indexOf('\n', s)) >= 0) {
+        const line = carry.slice(s, nl).replace(/^\uFEFF/, '').trim();
+        s = nl + 1;
+        if (!line) continue;
+        if (!line.startsWith('{')) return first;
+        let o;
+        try { o = JSON.parse(line); } catch { return first; }
+        first ??= o;
+        if (Array.isArray(o.player_data) && o.player_data.length) return o;
+        if (++lines >= 5000) return first;
+      }
+      carry = carry.slice(s);
+      if (carry.length > 16 << 20) return first;
     }
-  } catch (e) { if (!text) throw e; }            // a cut-off stream after some text: what we have is the line
-  reader.cancel().catch(() => {});
-  return text.replace(/^﻿/, '');
+    const rest = carry.replace(/^\uFEFF/, '').trim();       // no newline at all: one object, perhaps
+    if (!first && rest.startsWith('{')) { try { first = JSON.parse(rest); } catch { /* not JSON */ } }
+  } catch { /* a cut-off stream: what we have is what we judge */ }
+  finally { reader.cancel().catch(() => {}); }
+  return first;
 }
 
 // is this a SkillCorner body-pose file? -> { container, entry?, total, pids, frame, period } or null.
 // Reads the head only (and a zip's directory), whatever the file's size.
 export async function sniffPose(file) {
-  let info, line;
-  try { info = await containerOf(file); line = await firstLine(file, info); } catch { return null; }
-  const t = line.trimStart();
-  if (!t.startsWith('{')) return null;
-  let o;
-  try { o = JSON.parse(t); } catch { return null; }
+  let info, o;
+  try { info = await containerOf(file); o = await firstPlayersLine(file, info); } catch { return null; }
   if (!isPoseLine(o)) return null;
   const pids = [...new Set(o.player_data.map(p => p && p.player_id).filter(Number.isInteger))];
   return { ...info, pids, frame: o.frame, period: o.period };

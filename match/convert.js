@@ -52,12 +52,18 @@ export function identify(bytes) {
     bytes.subarray(0, SNIFF_BYTES)).replace(/^﻿/, '');
   const trimmed = head.trimStart();
   if (trimmed.startsWith('{')) {
-    const firstLine = trimmed.split('\n', 1)[0];
-    try {
-      const o = JSON.parse(firstLine);
-      if (o && typeof o === 'object' && 'frame' in o && 'ball_data' in o)
+    // frames, an object per line: the first line with players says which
+    // kind (a match's first frames are empty, nobody on the pitch yet)
+    let frames = false;
+    for (const line of trimmed.split('\n')) {
+      let o;
+      try { o = JSON.parse(line); } catch { break; }   // not one-object-per-line, or the head's cut-off last line
+      if (!(o && typeof o === 'object' && 'frame' in o && 'ball_data' in o)) break;
+      frames = true;
+      if (Array.isArray(o.player_data) && o.player_data.length)
         return { kind: isPoseLine(o) ? 'pose' : 'tracking' };
-    } catch { /* not one-object-per-line — fall through to whole-file JSON */ }
+    }
+    if (frames) return { kind: 'tracking' };
     if (bytes.length <= MATCH_JSON_MAX) {
       try {
         const o = JSON.parse(new TextDecoder().decode(bytes));

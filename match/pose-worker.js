@@ -34,11 +34,14 @@ self.onmessage = async e => {
     };
     const idx = [];                                  // frame, first record, count: per frame with records
     const players = new Set();
-    let frames = 0, records = 0, first = Infinity, last = -Infinity, prev = -Infinity, sorted = true;
+    let frames = 0, records = 0, first = Infinity, last = -Infinity, prev = -Infinity, sorted = true, judged = false;
     const take = line => {
       if (!line.trim()) return;
       const f = JSON.parse(line);
-      if (!frames && !isPoseLine(f)) throw new Error('not a body-pose file: the first line has no joints');
+      if (!judged && Array.isArray(f.player_data) && f.player_data.length) {
+        judged = true;                               // the first line with players says what the file is
+        if (!isPoseLine(f)) throw new Error('not a body-pose file: its players carry no joints');
+      }
       const fr = f.frame;
       if (!Number.isInteger(fr)) return;
       let count = 0;
