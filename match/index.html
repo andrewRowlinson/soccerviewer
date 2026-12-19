@@ -1512,7 +1512,7 @@ function fit() {
   renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
 }
 fit(); addEventListener('resize', fit);
-const hooks = [];   // per-frame extensions, called after the clip logic, before the render
+const hooks = [];   // per-frame extensions, called after the ball logic, before the render
 window.__viewer = { scene, camera, controls, renderer, throwsBySlot, slotByPid,
                     actionsBySlot, possessionSpans, ghostBySlot, hooks };
 // animation-state probe: __viewer.probe(playerId) — what is this rig doing
@@ -2987,6 +2987,10 @@ renderer.setAnimationLoop(() => {
   };
   // world: provider x -> x, provider y -> -z (both scaled), z up -> y
   const toWorld = (x, y) => ({ x: x * SCALE, z: -y * SCALE });
+  // the body-pose driver (pose.js), once its data is open: the loop runs it
+  // after the clips and before the ball, and the standing-clip pin stands
+  // down for a posed body
+  const poseNow = window.__viewer.pose;
 
   // ball in a thrower's hands this frame? Then the tracked-ball updater must
   // stand down: easing toward a stale position under the glue made the
@@ -3208,8 +3212,10 @@ renderer.setAnimationLoop(() => {
       // contact magnet still puts the ball on the boot at the event frame.
       // Keepers always play their clip: a dropped catch or dive is worse
       // than a little slide.
+      const gatedPrev = pl.gatedAct;          // last frame's verdict, for the pin's anchor below
+      pl.gatedAct = null;
       if (act && !ACTION_CLIPS[act.key].moving
-          && !act.key.startsWith('gk') && pl.ema > 2.5) act = null;
+          && !act.key.startsWith('gk') && pl.ema > 2.5) { pl.gatedAct = act; act = null; }
       // the EMA gate above lags: a receiver taking the touch in stride sits
       // under 2.5 m/s smoothed while his track streams on, and the standing
       // trap — one leg planted, one raised, its whole ~1 s — glides with
@@ -3251,8 +3257,19 @@ renderer.setAnimationLoop(() => {
         // Walk/sprint variants are a stride, so they ride the live tracked
         // position with no pin or offset; pinning one would freeze a running
         // player mid-kick.
-        if (!RAW && !spec.moving) {
-          const af = act.seq - act.pre - win.start;
+        // Decided once per act, so a pose coming or going mid-clip cannot
+        // snap the rig: a posed body shows the data's own feet, not the
+        // clip's planted ones, so it rides the track with no pin and no
+        // offset. And when the speed gate held the clip off, the pin anchors
+        // where the player is as it lets go, not back at the window start
+        // the track has long left (half a second of jog: a metre snapped back).
+        if (pl.pinAct !== act) {
+          pl.pinAct = act;
+          pl.pinSkip = !!poseNow && (poseNow.state.get(slot)?.w ?? 0) >= 0.5;
+          pl.pinAf = gatedPrev === act ? i0 : act.seq - act.pre - win.start;
+        }
+        if (!RAW && !spec.moving && !pl.pinSkip) {
+          const af = pl.pinAf;
           let ax = x, az = z;
           // ghost touch: the tracked anchor is the spot he is NOT at — pin
           // to the blended position instead (ox/oz then stays 0, so the
@@ -3466,6 +3483,14 @@ renderer.setAnimationLoop(() => {
 
     pl.mixer.update(dt * (playing ? speed : 0));
   });
+
+  // the body pose goes on now, after the clips and before anything reads
+  // the bones: the contact magnet, the throw glue and the held ball below
+  // then find the striking part, the wrists and the palms where the data
+  // put them, not where the clip had them
+  const fid = win.frameIds[i0] + (win.frameIds[i1] - win.frameIds[i0]) * k;
+  const hookCtx = { dt, frameId: fid, playing, speed, players, slotByPid, scene };
+  if (poseNow) poseNow.apply(hookCtx);
 
   // ---- contact magnet: ball-at-feet ----
   // possession span this frame (also drives the possession ring below)
@@ -3908,11 +3933,7 @@ renderer.setAnimationLoop(() => {
   }
   tickHeli(dt, sought, heliOn, mid);
 
-  if (hooks.length) {
-    const fid = win.frameIds[i0] + (win.frameIds[i1] - win.frameIds[i0]) * k;
-    const ctx = { dt, frameId: fid, playing, speed, players, slotByPid, scene };
-    for (const h of hooks) h(ctx);
-  }
+  for (const h of hooks) h(hookCtx);
 
   controls.update();
   clampAbovePitch();
