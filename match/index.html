@@ -2961,6 +2961,10 @@ renderer.setAnimationLoop(() => {
     held.ran = true;                // a hold: run the timeline the arrow's way
     stepTo(frame + held.dir * dt * FPS * speed);
   }
+  // the looping clips run with the timeline: forwards in play, backwards
+  // under a held rewind (a negative step runs a cycle back), still when it
+  // is still. The one-shots are set from the timeline and need no rate.
+  const tlRate = playing ? speed : held?.ran ? held.dir * speed : 0;
   if (!ensureWindowSync(frame)) {   // window not resident: keep last picture
     controls.update();
     clampAbovePitch();
@@ -3058,7 +3062,7 @@ renderer.setAnimationLoop(() => {
         pl.mixer.update(0);
       } else {
         setClip(pl, 'hold', 1);         // ball-in-hands idle (animated)
-        pl.mixer.update(dt * (playing ? speed : 0));
+        pl.mixer.update(dt * tlRate);
       }
       const target = ev.yaw;
       let d = target - pl.yaw;
@@ -3147,7 +3151,7 @@ renderer.setAnimationLoop(() => {
       const g = a * a * (3 - 2 * a);
       if (!RAW) pl.rig.position.set(x * (1 - g) + ev.x * g, 0, z * (1 - g) + ev.z * g);
       setClip(pl, 'hold', 1);           // ball-in-hands idle (animated)
-      pl.mixer.update(dt * (playing ? speed : 0));
+      pl.mixer.update(dt * tlRate);
       const target = ev.yaw;
       let d = target - pl.yaw;
       while (d > Math.PI) d -= 2 * Math.PI;
@@ -3171,7 +3175,7 @@ renderer.setAnimationLoop(() => {
       while (d < -Math.PI) d += 2 * Math.PI;
       pl.yaw += d * Math.min(dt * 8, 1);
       pl.rig.rotation.y = pl.yaw;
-      pl.mixer.update(dt * (playing ? speed : 0));
+      pl.mixer.update(dt * tlRate);
       return;
     }
 
@@ -3486,7 +3490,7 @@ renderer.setAnimationLoop(() => {
     }
     pl.rig.rotation.y = pl.yaw;
 
-    pl.mixer.update(dt * (playing ? speed : 0));
+    pl.mixer.update(dt * tlRate);
   });
 
   // the body pose goes on now, after the clips and before anything reads
