@@ -19,6 +19,7 @@
   #bar { position: fixed; bottom: 0; left: 0; right: 0; display: flex; gap: 10px;
          align-items: center; padding: 10px 14px; background: #0009; }
   #scrub { flex: 1; }
+  .step { padding: 4px 8px; color: #8ab; user-select: none; touch-action: none; }
   #rawlbl, #nameslbl, #camlbl { color: #8ab; white-space: nowrap; cursor: pointer; user-select: none; }
   button, select { font: inherit; background: #2e3540; color: #eee;
                    border: 1px solid #4a5260; border-radius: 6px; padding: 4px 12px; cursor: pointer; }
@@ -68,7 +69,7 @@
        <kbd>scroll</kbd> <span class="k">zoom</span> ·
        <kbd>right-drag</kbd> <span class="k">pan</span></div>
   <div><kbd>W A S D</kbd> <span class="k">glide across the pitch</span></div>
-  <div><kbd>←</kbd> <kbd>→</kbd> <span class="k">tap: back / on one frame · hold: rewind / run at the play speed</span></div>
+  <div><kbd>←</kbd> <kbd>→</kbd> or <b>‹ ›</b> <span class="k">tap: back / on one frame · hold: rewind / run at the play speed</span></div>
   <div><span style="filter:grayscale(1)">🚁</span> <span class="k">overhead plan that scrolls to follow the play, leading the way the broadcast looked — click again to swap ends; zoom freely, pan to let go</span> ·
        <b>tv</b> <span class="k">broadcast angle</span></div>
   <div><b>moments</b> <span class="k">jump to goals, shots &amp; set pieces</span></div>
@@ -83,7 +84,9 @@
   background:#000a; padding:4px 14px; border-radius:6px; font-weight:700;
   opacity:0; transition:opacity .2s; pointer-events:none">⏩ stoppage skipped</div>
 <div id="bar">
+  <button id="back" class="step" tabindex="-1" title="back a frame — hold to rewind">‹</button>
   <button id="play">▶</button>
+  <button id="fwd" class="step" tabindex="-1" title="on a frame — hold to run">›</button>
   <select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>
   <select id="jump" hidden><option value="">moments…</option></select>
   <input id="scrub" type="range" min="0" value="0" step="1">
@@ -2866,33 +2869,52 @@ window.addEventListener('keydown', e => {
 });
 document.getElementById('speed').onchange = e => speed = parseFloat(e.target.value);
 scrub.oninput = e => { frame = parseInt(e.target.value); justSought = true; };
-// ← → drive the timeline: a tap steps to the previous / next whole frame, a
-// hold (past a tap's length) runs it backwards or forwards at the playback
-// speed and stops on release. Play is paused first, so the two never fight;
-// the moments and speed menus keep their own arrow keys.
+// ← → and the ‹ › buttons drive the timeline: a tap steps to the previous /
+// next whole frame, a hold (past a tap's length) runs it backwards or
+// forwards at the playback speed and stops on release. Play is paused first,
+// so the two never fight; the moments and speed menus keep their own arrows.
 const TAP_MS = 200;
-let held = null;                    // { dir, at, ran } while an arrow is down
+let held = null;                    // { dir, at, ran } while an arrow or button is down
 const stepTo = f => {
   frame = Math.min(Math.max(f, 0), N - 1);
   scrub.value = Math.floor(frame);
+};
+const press = dir => {
+  if (playing) togglePlay();
+  held = { dir, at: performance.now(), ran: false };
+};
+const release = () => {
+  if (!held) return;
+  if (!held.ran) {                  // a tap: one whole frame, snapped like a seek
+    stepTo(held.dir > 0 ? Math.floor(frame) + 1 : Math.ceil(frame) - 1);
+    justSought = true;
+  }
+  held = null;
 };
 window.addEventListener('keydown', e => {
   const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
   if (!dir || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.target?.tagName === 'SELECT') return;
   e.preventDefault();
-  if (playing) togglePlay();
-  held = { dir, at: performance.now(), ran: false };
+  press(dir);
 });
 window.addEventListener('keyup', e => {
-  if (!held || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
-  if (!held.ran) {                  // a tap: one whole frame, snapped like a seek
-    stepTo(held.dir > 0 ? Math.floor(frame) + 1 : Math.ceil(frame) - 1);
-    justSought = true;
-  }
-  held = null;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') release();
 });
 addEventListener('blur', () => { held = null; });   // released outside the window
+// the buttons: pointerdown is prevented so they never take focus (the
+// spacebar stays play/pause) and the pointer is captured so a release off
+// the button still counts
+for (const [id, dir] of [['back', -1], ['fwd', 1]]) {
+  const b = document.getElementById(id);
+  b.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    try { b.setPointerCapture(e.pointerId); } catch {}
+    press(dir);
+  });
+  b.addEventListener('pointerup', release);
+  b.addEventListener('pointercancel', () => { held = null; });
+}
 const jumpSel = document.getElementById('jump');
 let pendingCenter = null;   // frame at which to glide the camera onto the play
 jumpSel.onchange = () => {
