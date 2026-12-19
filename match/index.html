@@ -2013,8 +2013,14 @@ camMesh.visible = false;
 scene.add(camMesh);
 
 const ball = ballGlb.scene;
-ball.scale.setScalar(1.6);           // oversized so it reads at pitch zoom
-const BALL_R = 0.11 * 1.6;           // visual radius (centre-pivot GLB)
+// a size 5 (22 cm, centre-pivot GLB) is a few pixels at pitch zoom, so the
+// ball is drawn larger — by the frame loop, only as far as its picture
+// needs (BALL_MIN_PX across), never beyond 1.6×, and at true size up close.
+// Its visual radius follows: the leash, the glue, the clearances, the spin
+// and the shadow all read BALL_R
+const BALL_MIN_PX = 7;               // CSS px the ball's diameter should span
+let ballScale = 1.6, BALL_R = 0.11 * ballScale;
+ball.scale.setScalar(ballScale);
 // a held ball keeps clear of these body spheres: [bone, lift along it, radius]
 const HOLD_CLEAR = [['middle', 0.10, 0.17], ['neck', 0.16, 0.11], ['body', 0.04, 0.16]];
 const FOREARM = 0.27;                // elbow to wrist, m (the body's; no hand bone to read)
@@ -2965,6 +2971,17 @@ renderer.setAnimationLoop(() => {
   // under a held rewind (a negative step runs a cycle back), still when it
   // is still. The one-shots are set from the timeline and need no rate.
   const tlRate = playing ? speed : held?.ran ? held.dir * speed : 0;
+  // the ball's size for this frame, from how big a real one would look
+  // (last frame's camera and ball): true size once 22 cm span BALL_MIN_PX,
+  // enlarged to reach them when they do not, never past 1.6×
+  {
+    const focal = innerHeight / (2 * Math.tan(camera.fov * Math.PI / 360));
+    const px = 0.22 * focal / Math.max(1, camera.position.distanceTo(ball.position));
+    ballScale = THREE.MathUtils.clamp(BALL_MIN_PX / px, 1, 1.6);
+    ball.scale.setScalar(ballScale);
+    BALL_R = 0.11 * ballScale;
+  }
+  const shadowBase = ballScale / 1.6;   // the shadow disc was cut for the 1.6× ball
   if (!ensureWindowSync(frame)) {   // window not resident: keep last picture
     controls.update();
     clampAbovePitch();
@@ -3017,7 +3034,7 @@ renderer.setAnimationLoop(() => {
     const h0 = Math.max(win.ballZ[i0], 0), h1 = Math.max(win.ballZ[i1], 0);
     // ease toward the tracked position: raw 10 fps noise makes a resting
     // ball visibly hop. Tracked z is the centre height; never let the
-    // (1.6x) ball sink into the turf
+    // (enlarged) ball sink into the turf
     ballTarget.set(w0.x + (w1.x - w0.x) * k,
                    Math.max(h0 + (h1 - h0) * k, BALL_R),
                    w0.z + (w1.z - w0.z) * k);
@@ -3033,7 +3050,7 @@ renderer.setAnimationLoop(() => {
     // shadow softens and spreads as the ball rises
     const h = ball.position.y;
     ballShadow.material.opacity = Math.max(0.05, 0.22 - h * 0.03);
-    ballShadow.scale.setScalar(1 + h * 0.06);
+    ballShadow.scale.setScalar(shadowBase * (1 + h * 0.06));
   }
 
   players.forEach((pl, s) => {
@@ -3637,7 +3654,7 @@ renderer.setAnimationLoop(() => {
       ballShadow.position.z = ball.position.z;
       const bh = ball.position.y;
       ballShadow.material.opacity = Math.max(0.05, 0.22 - bh * 0.03);
-      ballShadow.scale.setScalar(1 + bh * 0.06);
+      ballShadow.scale.setScalar(shadowBase * (1 + bh * 0.06));
     }
   }
   if (!leashHeld) leashD = Infinity;   // next capture starts fresh from wherever the ball is
@@ -3774,7 +3791,7 @@ renderer.setAnimationLoop(() => {
         ballShadow.position.x = ball.position.x;
         ballShadow.position.z = ball.position.z;
         ballShadow.material.opacity = 0.22;
-        ballShadow.scale.setScalar(1);
+        ballShadow.scale.setScalar(shadowBase);
       }
     } else if (goalGlueOn) {
       // window over: hand back to the track with a silent snap — an arc
