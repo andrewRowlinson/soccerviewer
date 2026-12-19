@@ -67,7 +67,8 @@
        <kbd>drag</kbd> <span class="k">orbit</span> ·
        <kbd>scroll</kbd> <span class="k">zoom</span> ·
        <kbd>right-drag</kbd> <span class="k">pan</span></div>
-  <div><kbd>W A S D</kbd> / <kbd>arrows</kbd> <span class="k">glide across the pitch</span></div>
+  <div><kbd>W A S D</kbd> <span class="k">glide across the pitch</span></div>
+  <div><kbd>←</kbd> <kbd>→</kbd> <span class="k">tap: back / on one frame · hold: rewind / run at the play speed</span></div>
   <div><span style="filter:grayscale(1)">🚁</span> <span class="k">overhead plan that scrolls to follow the play, leading the way the broadcast looked — click again to swap ends; zoom freely, pan to let go</span> ·
        <b>tv</b> <span class="k">broadcast angle</span></div>
   <div><b>moments</b> <span class="k">jump to goals, shots &amp; set pieces</span></div>
@@ -1533,11 +1534,12 @@ window.__viewer.probe = pid => {
              f != null && f >= g.a - g.pre && f <= g.b + g.post) };
 };
 
-// arrow keys / WASD pan camera + target across the pitch (camera-relative)
+// W A S D pan camera + target across the pitch (camera-relative). The arrows
+// drive the timeline instead (see the play controls)
 const keys = new Set();
 addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
-  if (['arrowup','arrowdown','arrowleft','arrowright','w','a','s','d'].includes(k)) {
+  if (['w','a','s','d'].includes(k)) {
     keys.add(k); e.preventDefault();
     // a pan drops follow modes, like a drag: otherwise the pan and the
     // follow fight over the target
@@ -1555,10 +1557,10 @@ function applyPan(dt) {
   panRight.set(-panFwd.z, 0, panFwd.x);
   const step = Math.max(camera.position.y, 5) * 0.9 * dt;  // faster when zoomed out
   const move = new THREE.Vector3();
-  if (keys.has('arrowup') || keys.has('w')) move.add(panFwd);
-  if (keys.has('arrowdown') || keys.has('s')) move.sub(panFwd);
-  if (keys.has('arrowright') || keys.has('d')) move.add(panRight);
-  if (keys.has('arrowleft') || keys.has('a')) move.sub(panRight);
+  if (keys.has('w')) move.add(panFwd);
+  if (keys.has('s')) move.sub(panFwd);
+  if (keys.has('d')) move.add(panRight);
+  if (keys.has('a')) move.sub(panRight);
   move.multiplyScalar(step);
   camera.position.add(move);
   controls.target.add(move);
@@ -2864,6 +2866,33 @@ window.addEventListener('keydown', e => {
 });
 document.getElementById('speed').onchange = e => speed = parseFloat(e.target.value);
 scrub.oninput = e => { frame = parseInt(e.target.value); justSought = true; };
+// ← → drive the timeline: a tap steps to the previous / next whole frame, a
+// hold (past a tap's length) runs it backwards or forwards at the playback
+// speed and stops on release. Play is paused first, so the two never fight;
+// the moments and speed menus keep their own arrow keys.
+const TAP_MS = 200;
+let held = null;                    // { dir, at, ran } while an arrow is down
+const stepTo = f => {
+  frame = Math.min(Math.max(f, 0), N - 1);
+  scrub.value = Math.floor(frame);
+};
+window.addEventListener('keydown', e => {
+  const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+  if (!dir || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.target?.tagName === 'SELECT') return;
+  e.preventDefault();
+  if (playing) togglePlay();
+  held = { dir, at: performance.now(), ran: false };
+});
+window.addEventListener('keyup', e => {
+  if (!held || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+  if (!held.ran) {                  // a tap: one whole frame, snapped like a seek
+    stepTo(held.dir > 0 ? Math.floor(frame) + 1 : Math.ceil(frame) - 1);
+    justSought = true;
+  }
+  held = null;
+});
+addEventListener('blur', () => { held = null; });   // released outside the window
 const jumpSel = document.getElementById('jump');
 let pendingCenter = null;   // frame at which to glide the camera onto the play
 jumpSel.onchange = () => {
@@ -2901,6 +2930,9 @@ renderer.setAnimationLoop(() => {
   if (playing) {
     frame = Math.min(frame + dt * FPS * speed, N - 1);
     scrub.value = Math.floor(frame);
+  } else if (held && performance.now() - held.at > TAP_MS) {
+    held.ran = true;                // a hold: run the timeline the arrow's way
+    stepTo(frame + held.dir * dt * FPS * speed);
   }
   if (!ensureWindowSync(frame)) {   // window not resident: keep last picture
     controls.update();
