@@ -10,10 +10,12 @@
 // data. Local quaternions follow parents first; the clips never know.
 //
 // Frame rate: pose frame = 2.5 × tracking frame_id. Poses are interpolated
-// between the two neighbouring pose frames and smoothed with a short EMA;
-// the body is grounded by the MODEL's lower boot (SkillCorner's z is relative
-// to the player, not the pitch, and its foot points sit well below the real
-// sole) through a slow EMA, so a jump still lifts.
+// between the two neighbouring pose frames and smoothed with a short EMA.
+// The body is grounded on the MODEL (SkillCorner's z is a soft estimate: its
+// feet sit under the turf in a sixth of the frames, a hand's width under in
+// one frame in fifty): whichever point that can meet the turf is lowest —
+// soles, knees, seat, hands, shoulders, head — is lifted onto it at once,
+// and settles back onto it through a slow EMA, so a jump still lifts.
 //
 // Placement: the pose is anchored on the tracked position (mid-hip over the
 // track), because the pose detections sit 0.3 m (median) to 2 m from the
@@ -21,7 +23,8 @@
 // it at the pose data's own coordinates instead. Joints come and go (about
 // three quarters of the player-frames of a phase carry them), so a pose
 // blends in over 0.15 s and, when it drops out, the last one is held and
-// blends back to the clip over 0.4 s.
+// blends back to the clip over 0.4 s, the root going back where the clip
+// keeps it (the clips never move a bone's position, so nothing else would).
 //
 // Sources: a file at a URL is loaded whole (the 12 s sample, ?pose=<url>);
 // a match's converted pose cache in OPFS (pose-store.js, written by the
@@ -39,8 +42,14 @@ const JI = Object.fromEntries(JOINTS.map((n, i) => [n, i]));
 export const SAMPLE_URL = new URL('../pose/sample_1925299_phase406.jsonl.gz', location.href).href;
 
 const SMOOTH_TAU = 0.05;        // s, joint EMA
-const GROUND_TAU = 0.5;         // s, grounding offset EMA
+const GROUND_TAU = 0.5;         // s, the body settles onto the turf this fast; it is lifted out of it at once
 const ANKLE_TO_SOLE = 0.088;    // m, the model's ankle joint above its boot sole (idle: ankle 0.092, sole 0.004)
+// what can meet the turf: [bone, the flesh under its joint]; the hands are
+// the forearms' far ends (FOREARM along local -z, as the viewer's wristOf)
+const CONTACTS = [['left_ankle', ANKLE_TO_SOLE], ['right_ankle', ANKLE_TO_SOLE], ['left_knee', 0.05], ['right_knee', 0.05],
+                  ['left_thigh', 0.10], ['right_thigh', 0.10], ['left_shoulder', 0.08], ['right_shoulder', 0.08],
+                  ['head', 0.10]];
+const FOREARM = 0.27, WRIST_PAD = 0.03;
 const RAMP_IN = 0.15;           // s, clip -> pose blend
 const RAMP_OUT = 0.4;           // s, the held last pose -> clip blend after the joints drop out
 const RESET_AFTER = RAMP_OUT;   // s without pose: restart the EMAs
@@ -283,7 +292,7 @@ export class PoseDriver {
     for (const [slot, st] of this.state) {
       if (this.posedNow.has(slot) || st.w <= 0 || !st.sm) continue;
       const pl = players[slot - 1];
-      if (!pl || !pl.rig.visible) { st.w = 0; continue; }
+      if (!pl || !pl.rig.visible) { st.w = 0; st.bones.body.position.copy(st.restPos); continue; }
       this.drive(pl, null, dt, st.pid, true);
     }
     if (this.dots) this.dots.end();
@@ -292,8 +301,13 @@ export class PoseDriver {
   drive(pl, raw, dt, pid, held) {
     let st = this.state.get(pl.slot);
     if (!st) {
-      st = { sm: null, lastT: -1e9, ground: 0, w: 0, bones: this.bonesOf(pl), W: {}, clipQ: {},
-             clipPos: new THREE.Vector3() };
+      const bones = this.bonesOf(pl);
+      // the root's position as the clip leaves it: the clips never move a
+      // bone's position (their root motion rides the player node above), so
+      // this is where it goes back when the pose lets go. lowest: the lowest
+      // contact point's height after grounding (tests read it)
+      st = { sm: null, lastT: -1e9, ground: 0, w: 0, bones, W: {}, clipQ: {},
+             restPos: bones.body.position.clone(), lowest: NaN };
       for (const name of ORDER) st.clipQ[name] = new THREE.Quaternion();
       this.state.set(pl.slot, st);
       // the body's bounding sphere was measured in a clip pose around the rig
@@ -302,7 +316,7 @@ export class PoseDriver {
     }
     if (held) {
       st.w = Math.max(0, st.w - dt / RAMP_OUT);
-      if (st.w <= 0) return;
+      if (st.w <= 0) { st.bones.body.position.copy(st.restPos); return; }   // the clip has the body back
     } else {
       // EMA the joints; restart after a gap (once the old pose has blended out)
       if (!st.sm || this.clock - st.lastT > RESET_AFTER) { st.sm = Float32Array.from(raw); st.groundInit = false; st.w = 0; }
@@ -329,7 +343,6 @@ export class PoseDriver {
     const root = st.bones.body;
     const parentQ = root.parent.getWorldQuaternion(new THREE.Quaternion());
     const R = new THREE.Matrix4(), Fn = new THREE.Matrix4();
-    st.clipPos.copy(root.position);
     for (const name of ORDER) {
       const bone = st.bones[name];
       if (!bone) continue;
@@ -344,17 +357,31 @@ export class PoseDriver {
       const pq = NAT.bones[name].parent ? st.W[NAT.bones[name].parent] : parentQ;
       bone.quaternion.copy(pq).invert().multiply(W);
     }
-    // the pelvis sits on the mid-hip, then the whole body is grounded: the
-    // lower boot's sole on the turf (slow EMA, so a jump still lifts).
-    // L carries last frame's offset, so the root moves by this frame's change
+    // the pelvis sits on the mid-hip, then the whole body is grounded: its
+    // lowest point that can meet the turf (CONTACTS, and the hands) goes
+    // onto it. Under the turf it is lifted at once — the data's feet dip
+    // well below it, a kneeling keeper's knees further — and above it the
+    // body settles through the slow EMA, so a jump still lifts and the
+    // data's height noise does not shake the body. L carries last frame's
+    // offset, so the root moves by this frame's change
     root.position.copy(root.parent.worldToLocal(tmpC.copy(L.midHip)));
     pl.rig.updateMatrixWorld(true);
-    const la = st.bones.left_ankle, ra = st.bones.right_ankle;
-    if (la && ra) {
-      const sole = Math.min(la.getWorldPosition(tmpA).y, ra.getWorldPosition(tmpB).y) - ANKLE_TO_SOLE;
-      const prev = st.ground, want = prev - sole;
-      if (!st.groundInit) { st.ground = want; st.groundInit = true; }
+    let low = Infinity;
+    for (const [name, pad] of CONTACTS) {
+      const b = st.bones[name];
+      if (b) low = Math.min(low, b.getWorldPosition(tmpA).y - pad);
+    }
+    for (const name of ['left_elbow', 'right_elbow']) {
+      const b = st.bones[name];
+      if (!b) continue;
+      b.getWorldPosition(tmpA).addScaledVector(tmpB.set(0, 0, -1).applyQuaternion(b.getWorldQuaternion(tmpQ)), FOREARM);
+      low = Math.min(low, tmpA.y - WRIST_PAD);
+    }
+    if (low < Infinity) {
+      const prev = st.ground, want = prev - low;
+      if (!st.groundInit || want > prev) { st.ground = want; st.groundInit = true; }
       else st.ground += (want - prev) * (1 - Math.exp(-dt / GROUND_TAU));
+      st.lowest = low + st.ground - prev;
       tmpC.copy(L.midHip); tmpC.y += st.ground - prev;
       root.position.copy(root.parent.worldToLocal(tmpC));
     }
@@ -367,7 +394,7 @@ export class PoseDriver {
         bone.quaternion.copy(st.clipQ[name]).slerp(tmpQ, st.w);
       }
       tmpC.copy(root.position);
-      root.position.lerpVectors(st.clipPos, tmpC, st.w);
+      root.position.lerpVectors(st.restPos, tmpC, st.w);
     }
     this.posedNow.add(pl.slot);
     this.stats.posed++;
@@ -421,8 +448,7 @@ export async function startPose(viewer, { url = null, matchId = null, scale = 1,
     onStatus(`pose cache: ${store.meta.records} poses over ${store.indexed} frames, ${(store.bytes / 1048576).toFixed(1)} MB`);
   } else src = new MemorySource(await loadPoseFile(url || SAMPLE_URL, scale, onStatus));
   const driver = new PoseDriver(viewer, src, { dots, test, anchor });
-  viewer.pose = driver;
-  viewer.hooks.push(ctx => driver.apply(ctx));
+  viewer.pose = driver;      // the viewer's loop runs driver.apply(ctx) itself: after the clips, before the ball
   onStatus(`pose driver on (${src.kind}): frames ${src.first}..${src.last} (tracking ${(src.first / POSE_PER_TRACKING).toFixed(0)}..${(src.last / POSE_PER_TRACKING).toFixed(0)}), ${src.players.size} players${test ? ', TEST transplant' : ''}`);
   return driver;
 }
