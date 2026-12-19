@@ -3512,6 +3512,54 @@ renderer.setAnimationLoop(() => {
     pl.mixer.update(dt * tlRate);
   });
 
+  // the goal-line glue's window is found here, before the pose, because its
+  // scorer pull must move the man BEFORE the pose anchors on him (the ball
+  // part of the glue follows the throw glue below): pulled after the pose,
+  // his body ran in up to half a metre off his own joints
+  let gg = null;
+  if (!RAW && goalGlues.length) {
+    const ballDet = !!win.det[i0 * NSLOTS];   // slot 0 = the ball
+    for (const g of goalGlues) {
+      if (g.from > f0) break;
+      // the window stretches while the tracked ball is still undetected —
+      // handing off to an extrapolated ball parks it behind the goal; hold
+      // the net rest until the camera has the ball again
+      if (f0 <= g.to || (f0 <= g.to + 200 && !ballDet)) { gg = g; break; }
+    }
+  }
+  // Scorer pull: broadcast zoom during a delivery loses outfield players
+  // to extrapolation, so the scorer's track can stand 18 m from his own
+  // header (67' in 1953632) and the clip plays in empty space. Pull him
+  // onto the strike spot around the kick with the same magnet-and-debt
+  // mechanism as the tackle pull; being there re-engages the contact
+  // magnet, which puts the ball on the forehead/boot at the strike.
+  // Timeline-driven late run: he stays on his tracked spot until a
+  // 5.5 m/s run is just enough to arrive in time, then runs in — the
+  // synthetic velocity feeds the locomotion ladder so the legs run,
+  // arriving a boot's reach short at the kick; the ox/oz debt jogs off
+  // afterwards. Capped at ~22 m: a scorer stranded farther than any real
+  // run could recover stays where his track says.
+  if (gg && gg.slot !== undefined && frame <= gg.kick + 8) {
+    const sp = players[gg.slot - 1];
+    const tp = at(i0, gg.slot);
+    if (sp && sp.rig.visible && !isNaN(tp.x)) {
+      const tw = toWorld(tp.x, tp.y);
+      const gx = gg.x0 - tw.x, gz = gg.z0 - tw.z;
+      const gp = Math.hypot(gx, gz);
+      if (gp > 0.55 && gp <= 22) {
+        const tLeft = Math.max((gg.kick - frame) / FPS, 0);
+        const closeTo = Math.min(gp, Math.max(tLeft * 5.5, 0.45));
+        sp.rig.position.x = gg.x0 - (gx / gp) * closeTo;
+        sp.rig.position.z = gg.z0 - (gz / gp) * closeTo;
+        sp.ox = sp.rig.position.x - tw.x;
+        sp.oz = sp.rig.position.z - tw.z;
+        if (closeTo < gp - 0.05 && frame < gg.kick) {
+          sp.vx = (gx / gp) * 5.5; sp.vz = (gz / gp) * 5.5;
+          sp.ema = 5.5;              // ladder picks the run cycle, facing follows
+        }
+      }
+    }
+  }
   // the body pose goes on now, after the clips and before anything reads
   // the bones: the contact magnet, the throw glue and the held ball below
   // then find the striking part, the wrists and the palms where the data
@@ -3738,15 +3786,6 @@ renderer.setAnimationLoop(() => {
   // goal-line glue: the scored ball flies from the boot into the net and
   // rests there — timeline-driven, so scrubbing replays it
   if (!RAW && !throwGlue && goalGlues.length) {
-    let gg = null;
-    const ballDet = !!win.det[i0 * NSLOTS];   // slot 0 = the ball
-    for (const g of goalGlues) {
-      if (g.from > f0) break;
-      // the window stretches while the tracked ball is still undetected —
-      // handing off to an extrapolated ball parks it behind the goal; hold
-      // the net rest until the camera has the ball again
-      if (f0 <= g.to || (f0 <= g.to + 200 && !ballDet)) { gg = g; break; }
-    }
     if (gg) {
       if (goalGlueOn !== gg) {
         // entering the window: on an event-anchored goal the tracked ball
@@ -3757,39 +3796,6 @@ renderer.setAnimationLoop(() => {
         goalGlueOn = gg;
         if (!sought && gg.evAnchored)
           showTrace(ball.position.clone(), new THREE.Vector3(gg.x0, gg.y0, gg.z0));
-      }
-      // Scorer pull: broadcast zoom during a delivery loses outfield players
-      // to extrapolation, so the scorer's track can stand 18 m from his own
-      // header (67' in 1953632) and the clip plays in empty space. Pull him
-      // onto the strike spot around the kick with the same magnet-and-debt
-      // mechanism as the tackle pull; being there re-engages the contact
-      // magnet, which puts the ball on the forehead/boot at the strike.
-      // Timeline-driven late run: he stays on his tracked spot until a
-      // 5.5 m/s run is just enough to arrive in time, then runs in — the
-      // synthetic velocity feeds the locomotion ladder so the legs run,
-      // arriving a boot's reach short at the kick; the ox/oz debt jogs off
-      // afterwards. Capped at ~22 m: a scorer stranded farther than any real
-      // run could recover stays where his track says.
-      if (gg.slot !== undefined && !RAW && frame <= gg.kick + 8) {
-        const sp = players[gg.slot - 1];
-        const tp = at(i0, gg.slot);
-        if (sp && sp.rig.visible && !isNaN(tp.x)) {
-          const tw = toWorld(tp.x, tp.y);
-          const gx = gg.x0 - tw.x, gz = gg.z0 - tw.z;
-          const gp = Math.hypot(gx, gz);
-          if (gp > 0.55 && gp <= 22) {
-            const tLeft = Math.max((gg.kick - frame) / FPS, 0);
-            const closeTo = Math.min(gp, Math.max(tLeft * 5.5, 0.45));
-            sp.rig.position.x = gg.x0 - (gx / gp) * closeTo;
-            sp.rig.position.z = gg.z0 - (gz / gp) * closeTo;
-            sp.ox = sp.rig.position.x - tw.x;
-            sp.oz = sp.rig.position.z - tw.z;
-            if (closeTo < gp - 0.05 && frame < gg.kick) {
-              sp.vx = (gx / gp) * 5.5; sp.vz = (gz / gp) * 5.5;
-              sp.ema = 5.5;              // ladder picks the run cycle, facing follows
-            }
-          }
-        }
       }
       if (!gg.evAnchored && frame <= gg.kick + 0.5) {
         // through the strike the tracked pipeline + contact magnet own the
