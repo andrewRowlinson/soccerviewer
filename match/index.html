@@ -431,9 +431,10 @@ try {
   // (ball untracked, compressed out of the seq axis), so matching backward
   // lands where the ball went out, seconds earlier and far from the thrower.
   const r = await conn.query(`
-    SELECT e.player_id, f.seq
+    SELECT e.player_id, e.against, f.seq
     FROM (
-      SELECT frame_start, player_id
+      SELECT frame_start, player_id,
+             game_interruption_before = 'throw_in_against' AS against
       FROM read_csv_auto('events.csv')
       WHERE event_type = 'player_possession'
         AND game_interruption_before LIKE 'throw_in%'
@@ -442,13 +443,16 @@ try {
       ON f.frame_id >= e.frame_start
     ORDER BY f.seq`);
   const rows = r.toArray().map(x => x.toJSON())
-    .map(o => ({ seq: Number(o.seq), pid: Number(o.player_id) }))
+    .map(o => ({ seq: Number(o.seq), pid: Number(o.player_id),
+                 against: o.against === true || o.against === 'true' || o.against === 'True' }))
     .filter(o => slotByPid.get(o.pid) !== undefined);
 
   // the event's player is often the receiver (possession = ball at feet);
   // the thrower is the same-team player nearest the touchline crossing at
-  // the restart
+  // the restart — or the other side's when the first possession after the
+  // throw is an interception (throw_in_against)
   const teamByPid = new Map(roster.map(p => [p.player_id, p.team_id]));
+  const teamIds = [...new Set(teamByPid.values())];
   // The event frame can be a second or more after the actual release (the
   // ball is then already metres downfield), so look back for the release:
   // the first frame where the ball is moving fast and still near the thrower
@@ -474,7 +478,8 @@ try {
     const b0 = ballAtSeq.get(o.seq);
     if (!b0) continue;
     const side = Math.sign(b0.y) || 1;
-    const team = teamByPid.get(o.pid);
+    const own = teamByPid.get(o.pid);
+    const team = o.against ? teamIds.find(t => t !== own) : own;
     let thrower = null, best = Infinity;
     for (const c of posBySeq.get(o.seq) || []) {
       if (teamByPid.get(c.pid) !== team) continue;
