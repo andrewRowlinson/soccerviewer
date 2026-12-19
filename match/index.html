@@ -513,7 +513,9 @@ try {
       if (Math.hypot(dx, dz) > 2) yaw = Math.atan2(dx, dz);
       break;
     }
-    throwsBySlot.get(slot).push({ seq, x: spot.x, z: spot.z, yaw });
+    // fid: the tracking frame at the release, for the pose driver to read
+    // the thrower's own hands there (it refines seq into seqR: see pose.js)
+    throwsBySlot.get(slot).push({ slot, seq, fid: ballAtSeq.get(seq).frame, x: spot.x, z: spot.z, yaw });
   }
   dlog('[events]', [...throwsBySlot.values()].flat().length,
               'throw-ins aligned & snapped to the touchline');
@@ -2291,9 +2293,9 @@ const THROW_SETUP = 12;          // frames of glide-to-spot + stand before the w
 const THROW_CARRY = 35;          // frames before release the thrower carries the ball —
                                  // dead-time compression jump-cuts into the restart, so
                                  // without this the ball lies frozen metres away
-const allThrows = [...throwsBySlot.entries()]
-  .flatMap(([slot, arr]) => arr.map(t => ({ ...t, slot })))
-  .sort((a, b) => a.seq - b.seq);
+// the objects throwsBySlot holds, not copies: the pose driver refines a
+// throw's release in place once it has read the thrower's hands
+const allThrows = [...throwsBySlot.values()].flat().sort((a, b) => a.seq - b.seq);
 
 // flat seq-sorted action list for the contact magnet — one-touch events have
 // near-zero possession spans, so the strike pull needs its own window
@@ -3696,6 +3698,24 @@ renderer.setAnimationLoop(() => {
           glueA.x += (want - along) * fx; glueA.z += (want - along) * fz;
         }
         throwGlue = { x: glueA.x, y: Math.max(glueA.y, BALL_R), z: glueA.z };
+        // the thrower's own release: the pose driver read where this body's
+        // hands opened (t.seqR, in most clean throws a tenth to a third of a
+        // second before the tracker first sees the ball fly, at t.seq + 1)
+        // and their midpoint then (t.hand, about the hips). From there the
+        // ball is on its way: it rides the chord to that first flight sample,
+        // a pure function of the timeline, so scrubbing replays it. With the
+        // sample beyond the window's end the hands keep it, as before
+        if (t.hand && frame > t.seqR) {
+          const j = t.seq + 1 - win.start, b = j <= win.end - win.start ? at(j, 0) : { x: NaN };
+          if (!isNaN(b.x)) {
+            const w = toWorld(b.x, b.y), hy = t.hand.y + (poseNow?.state.get(t.slot)?.ground ?? 0);
+            const hx = pl.rig.position.x + t.hand.x + fx * BALL_R * 0.5;
+            const hz = pl.rig.position.z + t.hand.z + fz * BALL_R * 0.5;
+            const u = Math.min((frame - t.seqR) / (t.seq + 1 - t.seqR), 1);
+            throwGlue = { x: hx + (w.x - hx) * u, y: Math.max(hy + (Math.max(win.ballZ[j], 0) - hy) * u, BALL_R),
+                          z: hz + (w.z - hz) * u };
+          }
+        }
       } else {
         // no forearm bones (another skeleton): the old fixed path, carried in
         // front of the chest and rising with the wind-up

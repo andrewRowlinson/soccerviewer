@@ -26,6 +26,13 @@
 // blends back to the clip over 0.4 s, the root going back where the clip
 // keeps it (the clips never move a bone's position, so nothing else would).
 //
+// Throw-ins: the ball tracker names the release late (its first flight
+// sample comes a tenth to a third of a second after the thrower's hands have
+// opened, in most clean throws), so once the data is open each posed
+// thrower's hold is read off it and the throw's release is moved to the
+// frame his hands open (refineThrows); the viewer's throw glue flies the
+// ball from there.
+//
 // Sources: a file at a URL is loaded whole (the 12 s sample, ?pose=<url>);
 // a match's converted pose cache in OPFS (pose-store.js, written by the
 // landing page) is read by window around the playhead, so a full match of
@@ -99,6 +106,7 @@ class MemorySource {
     this.kind = 'file';
   }
   frame(p) { return this.frames.get(p); }
+  window() { return this.frames; }           // it is all here
   ensure() {}
 }
 // the match's cache in OPFS (pose-store.js), read by window: BLOCK frames
@@ -116,6 +124,10 @@ class StoreSource {
     this.pending = null; this.reads = 0;
   }
   frame(p) { return this.cache.get(p); }
+  window(from, to) {                         // a read of its own, apart from the playhead's
+    from = Math.max(this.first, from); to = Math.min(this.last, to);
+    return to < from ? new Map() : this.store.read(from, to);
+  }
   ensure(p) {
     if (this.pending || !Number.isFinite(p)) return;
     if (p >= this.lo && p <= this.hi - MARGIN) return;
@@ -438,6 +450,55 @@ class PoseDots {
 // ---- entry point -----------------------------------------------------------------------------
 // matchId: the match's converted pose cache (the landing page writes it);
 // else url, a pose file loaded whole (the bundled sample by default)
+// ---- the throw-in release, read off the thrower --------------------------------------------
+// The ball tracker names a throw-in's release late: the viewer's release
+// frame (a throw's seq) is the ball's first tracked flight sample, and in
+// most clean throws the thrower's hands have opened a tenth to a third of a
+// second before it (of 10 posed holds in the sample match, 6 were already
+// down at that frame). For a posed thrower the release is read off the body
+// instead. The hold is the last stretch of HOLD_MIN frames or more with
+// both wrists above the nose that ends by HOLD_LATE after the tracked
+// flight starts; the release is its last frame. A hold that outlasts the
+// tracked flight keeps the tracker's frame, and so does one that ends more
+// than HOLD_EARLY before it: the two then disagree about more than a
+// detection lag. A refined throw gets seqR, the release on the timeline
+// (fractional), and hand, the wrists' midpoint then: about the mid-hip in x
+// and z, since the viewer stands the body on its tracked spot, at the pose's
+// own height, for the ball to leave from (the viewer's throw glue).
+const HOLD_MIN = 5, HOLD_LATE = 12, HOLD_EARLY = 12, HOLD_LOOK = 75;   // pose frames: 0.2 s, 0.5 s, 0.5 s, 3 s
+async function refineThrows(viewer, src) {
+  const pidOf = new Map([...viewer.slotByPid].map(([pid, slot]) => [slot, pid]));
+  const nose = JI.nose * 3, lw = JI.lWrist * 3, rw = JI.rWrist * 3, hip = JI.midHip * 3;
+  let n = 0, seen = 0;
+  for (const arr of viewer.throwsBySlot.values()) for (const t of arr) {
+    const pid = pidOf.get(t.slot);
+    if (pid === undefined || !(t.fid >= 0)) continue;
+    const fb = Math.round(t.fid * POSE_PER_TRACKING);
+    const frames = await src.window(fb - HOLD_LOOK, fb + HOLD_LATE);
+    const at = f => frames.get(f)?.get(pid);
+    seen++;
+    let run = 0, end = -1;
+    for (let f = fb - HOLD_LOOK; f <= fb + HOLD_LATE; f++) {
+      const a = at(f);
+      run = a && a[lw + 1] > a[nose + 1] && a[rw + 1] > a[nose + 1] ? run + 1 : 0;
+      if (run >= HOLD_MIN) end = f;
+    }
+    if (end < 0 || end >= fb || fb - end > HOLD_EARLY) continue;
+    const h = { x: 0, y: 0, z: 0 }; let k = 0;
+    for (let f = end - 2; f <= end; f++) {          // the wrists are the noisiest joints: 3 frames
+      const a = at(f); if (!a) continue;
+      const x = (a[lw] + a[rw]) / 2 - a[hip], y = (a[lw + 1] + a[rw + 1]) / 2, z = (a[lw + 2] + a[rw + 2]) / 2 - a[hip + 2];
+      if (isNaN(x + y + z)) continue;
+      h.x += x; h.y += y; h.z += z; k++;
+    }
+    if (!k) continue;
+    t.seqR = t.seq - (fb - end) / POSE_PER_TRACKING;
+    t.hand = { x: h.x / k, y: h.y / k, z: h.z / k };
+    n++;
+  }
+  console.log(`[pose] throw-ins: ${n} of ${seen} releases read off the thrower's hands`);
+}
+
 export async function startPose(viewer, { url = null, matchId = null, scale = 1, dots = false, test = false, anchor = true,
                                            onStatus = s => console.log('[pose]', s) } = {}) {
   let src;
@@ -449,6 +510,7 @@ export async function startPose(viewer, { url = null, matchId = null, scale = 1,
   } else src = new MemorySource(await loadPoseFile(url || SAMPLE_URL, scale, onStatus));
   const driver = new PoseDriver(viewer, src, { dots, test, anchor });
   viewer.pose = driver;      // the viewer's loop runs driver.apply(ctx) itself: after the clips, before the ball
+  if (anchor && !test) refineThrows(viewer, src).catch(e => console.warn('[pose] throw-in release', e));
   onStatus(`pose driver on (${src.kind}): frames ${src.first}..${src.last} (tracking ${(src.first / POSE_PER_TRACKING).toFixed(0)}..${(src.last / POSE_PER_TRACKING).toFixed(0)}), ${src.players.size} players${test ? ', TEST transplant' : ''}`);
   return driver;
 }
