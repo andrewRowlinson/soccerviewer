@@ -129,23 +129,64 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
     exitTv();
     const t = controls.target;
     let d = Math.max(camera.position.distanceTo(t), 25);
-    // already hovering: flip which end is up and keep the current zoom.
-    // Otherwise land at the default altitude (frames 45 m of the 52.5 m
-    // goal-line-to-halfway down the pitch axis) centred on the ball.
-    let cx = t.x, cz = t.z;
-    if (camera.position.y > 0.97 * d) planSign = -planSign;
-    else {
-      d = 22.5 / Math.tan(BASE_FOV * Math.PI / 360);
-      const c = heliClip(ball.position.x + heliAtk * HELI_LEAD * 22.5, ball.position.z, d);
-      cx = c.x; cz = c.z;
+    // already hovering: swap which end is up, spinning round the target, and
+    // keep the current zoom. Otherwise land at the default altitude (frames
+    // 45 m of the 52.5 m goal-line-to-halfway down the pitch axis) centred
+    // on the ball, the picked player's team attacking up the screen.
+    if (camera.position.y > 0.97 * d) {
+      planSign = -planSign;
+      startTurn(-planSign * Math.PI / 2);
+      heliFollow = true;
+      heliLock.copy(t);
+      return;
     }
-    snapTo(cx - planSign * d * 0.05, d, cz, cx, 0.2, cz);
+    if (heliPick) { const want = attackSign(heliPick); if (want) { planSign = want; planKey = heliPick.slot + ':' + want; } }
+    d = 22.5 / Math.tan(BASE_FOV * Math.PI / 360);
+    const c = heliClip(ball.position.x + heliAtk * HELI_LEAD * 22.5, ball.position.z, d);
+    snapTo(c.x - planSign * d * 0.05, d, c.z, c.x, 0.2, c.z);
     heliFollow = true;
     heliLock.copy(snapA.toT);
   });
 
+  // ---------- the way up: the picked player's team attacks up the screen ----------
+  // Set when the pick or the half changes (a team's end is read from where
+  // its keeper stands) while the hover is on; the 🚁 re-click still swaps
+  // ends by hand, and that holds until the next pick or half. The turn
+  // sweeps the camera round the target, so the picture spins the short way
+  // rather than flipping as it crosses the pole.
+  let heliPick = null, planKey = null, planTurn = null;      // planTurn: { t, az0, dAz }
+  function attackSign(pl) {
+    const gk = players.find(p => p.teamId === pl.teamId && p.gk && p.rig.visible);
+    return gk ? -Math.sign(gk.rig.position.x) || 0 : 0;
+  }
+  function startTurn(az1) {
+    const t = controls.target, az0 = Math.atan2(camera.position.x - t.x, camera.position.z - t.z);
+    let dAz = az1 - az0;
+    if (dAz > Math.PI) dAz -= 2 * Math.PI; else if (dAz < -Math.PI) dAz += 2 * Math.PI;
+    planTurn = { t: 0, az0, dAz };
+  }
+  function tickPlan(dt, pick) {
+    heliPick = pick;
+    if (snapA.t < 1) { planTurn = null; return; }           // a glide is driving; it lands by planSign
+    if (pick && heliFollow) {
+      const want = attackSign(pick), key = pick.slot + ':' + want;
+      if (want && key !== planKey) {
+        planKey = key;
+        if (want !== planSign) { planSign = want; startTurn(-want * Math.PI / 2); }
+      }
+    }
+    if (!planTurn) return;
+    planTurn.t = Math.min(planTurn.t + dt / 0.7, 1);
+    const u = planTurn.t, s = u < 0.5 ? 2 * u * u : 1 - 2 * (1 - u) * (1 - u);   // ease in and out
+    const az = planTurn.az0 + planTurn.dAz * s;
+    const t = controls.target, h = Math.hypot(camera.position.x - t.x, camera.position.z - t.z);
+    camera.position.x = t.x + Math.sin(az) * h;
+    camera.position.z = t.z + Math.cos(az) * h;
+    if (u >= 1) planTurn = null;
+  }
+
   // ---------- heli follow: scroll the plan so the ball stays in view ----------
-  // Fixed-altitude hover. The ball is free inside the middle ~60% of the
+  // Fixed-altitude hover (bar the rise for a picked player, below). The ball is free inside the middle ~60% of the
   // frame; past that band the view slides just enough to bring it back to the
   // band's edge, eased. Zoom and orbit keep following; a pan drops it. The pan
   // is detected rather than hooked: if the target is not where the follow
@@ -170,7 +211,18 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
   const HELI_LEAD = 0.4;                        // lead, fraction of half-extent
   let heliAtk = 0;                              // -1 / +1 along the pitch axis, eased
   const heliR = new THREE.Vector3(), heliF = new THREE.Vector3(), heliD = new THREE.Vector3();
-  function tickHeli(dt, sought, onBall, camMid) {
+  // With a player picked (gaze.js) the hover has two subjects, the ball and
+  // the player: the bands take the span of the two, and when that span is
+  // wider than the keep band at this height the hover rises just enough to
+  // hold both, settling back to the height the user chose as they close up.
+  // The user's own zoom is told from the follow's as a pan is: a distance
+  // that is not where the follow left it is the wheel's.
+  let heliDist = null, heliSetDist = null;
+  // the move that brings the span [lo, hi] (offsets from the target along a
+  // screen axis) inside ±band, or centres it when it does not fit
+  const spanEx = (lo, hi, band) =>
+    hi - lo > 2 * band ? (lo + hi) / 2 : lo < -band ? lo + band : hi > band ? hi - band : 0;
+  function tickHeli(dt, sought, onBall, camMid, extra) {
     if (!heliFollow) return;
     // Prefer the broadcast footprint centre: it sits ahead of the ball in
     // whichever direction play is going, including the recycle back to the
@@ -196,24 +248,46 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
     heliF.y = 0;
     if (heliF.lengthSq() < 1e-8) heliF.crossVectors(camera.up, heliR);
     heliF.normalize();
-    const dist = camera.position.distanceTo(controls.target);
-    const halfV = dist * Math.tan(camera.fov * Math.PI / 360);
-    const halfH = halfV * camera.aspect;
-    heliD.set(ball.position.x + heliAtk * HELI_LEAD * halfV, 0, ball.position.z).sub(controls.target);
-    heliD.y = 0;
-    const dx = heliD.dot(heliR), dz = heliD.dot(heliF);
-    const bandH = halfH * HELI_BAND, bandV = halfV * HELI_BAND;
-    let exX = Math.abs(dx) > bandH ? dx - Math.sign(dx) * bandH : 0;
-    let exZ = Math.abs(dz) > bandV ? dz - Math.sign(dz) * bandV : 0;
-    // hard containment: whatever the lead thinks, the ball itself never gets
-    // past ~75% of the way to the frame edge. Covers a stale attack direction
-    // by pulling the frame back to the ball at once; the lead then catches up.
+    let dist = camera.position.distanceTo(controls.target);
+    if (heliSetDist === null || Math.abs(dist - heliSetDist) > 1e-3) heliDist = dist;   // the wheel's (or the snap's) choice
+    const tanV = Math.tan(camera.fov * Math.PI / 360);
+    // the subjects' offsets from the target along the screen axes: the ball
+    // plain (the hard keep) and with its lead (the soft band), and the
+    // picked player, who widens both spans
     const bx = ball.position.x - controls.target.x, bz = ball.position.z - controls.target.z;
     const bdx = bx * heliR.x + bz * heliR.z, bdz = bx * heliF.x + bz * heliF.z;
+    const lead = heliAtk * HELI_LEAD * dist * tanV;           // metres ahead along the pitch axis (x)
+    const ldx = bdx + lead * heliR.x, ldz = bdz + lead * heliF.x;
+    let edx = ldx, edz = ldz, kdx = bdx, kdz = bdz;
+    if (extra) {
+      const ex = extra.x - controls.target.x, ez = extra.z - controls.target.z;
+      edx = kdx = ex * heliR.x + ez * heliR.z; edz = kdz = ex * heliF.x + ez * heliF.z;
+      // the height that holds both inside the keep band, with a margin
+      const needV = Math.max(Math.abs(bdx - edx) / 2 / (HELI_KEEP * camera.aspect),
+                             Math.abs(bdz - edz) / 2 / HELI_KEEP) * 1.08;
+      const want = Math.min(Math.max(heliDist, needV / tanV), controls.maxDistance);
+      if (Math.abs(want - dist) > 0.01) {
+        const nd = sought ? want : dist + (want - dist) * Math.min(dt * (want > dist ? 3 : 1), 1);
+        camera.position.sub(controls.target).multiplyScalar(nd / dist).add(controls.target);
+        dist = nd;
+      }
+    }
+    heliSetDist = dist;
+    const halfV = dist * tanV;
+    const halfH = halfV * camera.aspect;
+    const bandH = halfH * HELI_BAND, bandV = halfV * HELI_BAND;
+    let exX = spanEx(Math.min(ldx, edx), Math.max(ldx, edx), bandH);
+    let exZ = spanEx(Math.min(ldz, edz), Math.max(ldz, edz), bandV);
+    // hard containment: whatever the lead thinks, neither the ball nor the
+    // player gets past ~75% of the way to the frame edge. Covers a stale
+    // attack direction by pulling the frame back at once; the lead then
+    // catches up.
     const keepH = halfH * HELI_KEEP, keepV = halfV * HELI_KEEP;
     let hard = false;
-    if (Math.abs(bdx) > keepH) { exX = bdx - Math.sign(bdx) * keepH; hard = true; }
-    if (Math.abs(bdz) > keepV) { exZ = bdz - Math.sign(bdz) * keepV; hard = true; }
+    const hx = spanEx(Math.min(bdx, kdx), Math.max(bdx, kdx), keepH);
+    const hz = spanEx(Math.min(bdz, kdz), Math.max(bdz, kdz), keepV);
+    if (hx) { exX = hx; hard = true; }
+    if (hz) { exZ = hz; hard = true; }
     if (!exX && !exZ) return;
     const k = sought ? 1 : Math.min(dt * (hard ? 8 : 4), 1);
     heliD.set(0, 0, 0).addScaledVector(heliR, exX * k).addScaledVector(heliF, exZ * k);
@@ -242,7 +316,7 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
   // tv follow and 🚁 follow. win: the resident tracking window, i0 / i1 / k
   // the frame pair and blend this picture shows; leashSlot: whose feet the
   // ball is leashed to (-1: nobody), the heli's first guess at the carrier
-  function tickFollow(dt, sought, win, i0, i1, k, leashSlot) {
+  function tickFollow(dt, sought, win, i0, i1, k, leashSlot, pick) {
     // ---- tv follow: aim and zoom the real camera at what it was framing ----
     // Fixed position, so only the look-at and fov move. The fov is fitted to
     // the footprint corners in the camera's basis, whichever of width/height
@@ -300,7 +374,8 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
         if (d < bestD) { bestD = d; heliOn = pl; }
       }
     }
-    tickHeli(dt, sought, heliOn, mid);
+    tickPlan(dt, pick);
+    tickHeli(dt, sought, heliOn, mid, pick && pick.rig.visible ? pick.rig.position : null);
   }
 
   return { applyPan, tickSnap, clampAbovePitch, recenterCamera, tickFollow };

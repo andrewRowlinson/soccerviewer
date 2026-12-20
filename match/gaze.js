@@ -42,6 +42,10 @@
 //               the footprint does with no camera solve), the eye view dims
 //               and greys, the counters carry a "?"; the body's facing
 //               stands in for the direction so the picture does not freeze.
+//   awareness   the counters colour by the time since the player was last
+//               at least in the edge of vision: one held in the peripheral
+//               band for 17 s is known about, not looked at, and reads white
+//   picking     the menu, or a click on a player (not through the eyes)
 //   history     the counters count tracked match time since the last clear
 //               sight. A seek or a cut throws them away and reads the last
 //               LOOK_S back from the data (the tracking table and the pose
@@ -197,6 +201,7 @@ const EYE_FRAG = /* glsl */`
   uniform samplerCube tCube;
   uniform vec2 uScale;
   uniform float uCy, uK, uKnown, uTexel, uSeen, uPeri, uTemp, uUp, uDown;
+  uniform float uBlur, uBlurFrom, uGrey, uGreyFrom, uFade, uFadeFrom;   // the dials (URL parameters, see below)
   varying vec2 vNdc;
   float fieldLimit(float phi) {
     float sn = sin(phi);
@@ -219,10 +224,12 @@ const EYE_FRAG = /* glsl */`
     // than it is, the edge larger), so the sample never aliases into a
     // sparkle as the head moves; the softening toward the edge is a bias on
     // top: sharp over the inner third, up to 0.6° a texel at the limit.
-    float soft = 0.6 * smoothstep(0.3, 1.0, f);
+    float soft = uBlur * smoothstep(uBlurFrom, 1.0, f);  // degrees a texel, from uBlurFrom of the field out to uBlur at the limit
     float bias = clamp(log2(max(soft, 1e-4) / uTexel), 0.0, 7.0);
     vec3 col = textureCube(tCube, d, bias).rgb;           // (three maps it onto texture(); the third argument is the lod bias)
     float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col = mix(col, vec3(lum), uGrey * smoothstep(uGreyFrom, 1.0, f));      // the colour drains toward the limit, if asked
+    col *= 1.0 - uFade * pow(smoothstep(uFadeFrom, 1.0, f), 1.5);          // a run-out into black, if asked
     col *= 1.0 - smoothstep(0.985, 1.0, f);               // the limit of the field: a degree of edge, black beyond
     col = mix(mix(vec3(lum), col, 0.3) * 0.35, col, uKnown);
     gl_FragColor = vec4(col, 1.0);
@@ -280,6 +287,38 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
     }
   }
 
+  // ---- a click on a player picks them (not through the eyes, where the picture is not the user's camera) ----
+  // The hit test is the hover tip's: the nearest projected rig within ~22 px
+  // at chest height. A drag orbits (OrbitControls has the pointer), so only
+  // a press that ends within 300 ms and 5 px counts as a click.
+  const canvas = renderer.domElement;
+  const prj = new THREE.Vector3();
+  function playerAt(cx, cy) {
+    let best = null, bestD = 22 ** 2;
+    for (const q of players) {
+      if (!q.rig.visible) continue;
+      prj.copy(q.rig.position); prj.y += 1.0;
+      prj.project(camera);
+      if (prj.z > 1) continue;                                // behind the camera
+      const d = ((prj.x * 0.5 + 0.5) * innerWidth - cx) ** 2 + ((-prj.y * 0.5 + 0.5) * innerHeight - cy) ** 2;
+      if (d < bestD) { bestD = d; best = q; }
+    }
+    return best;
+  }
+  let press = null;
+  canvas.addEventListener('pointerdown', e => {
+    press = e.button === 0 && !eyeOn ? { x: e.clientX, y: e.clientY, at: performance.now() } : null;
+  });
+  canvas.addEventListener('pointerup', e => {
+    const p = press; press = null;
+    if (!p || eyeOn || performance.now() - p.at > 300 || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 5) return;
+    const q = playerAt(e.clientX, e.clientY);
+    if (q && q.slot !== slot) { who.value = String(q.slot); select(q.slot); }
+  });
+  canvas.addEventListener('pointermove', e => {
+    canvas.style.cursor = !eyeOn && playerAt(e.clientX, e.clientY) ? 'pointer' : '';
+  });
+
   // ---- the eye button, the camera switch, the chip ----
   const eyeBtn = document.getElementById('eyeBtn');
   eyeBtn.hidden = false;
@@ -317,8 +356,12 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
 
   // ---- the sightings: the timeline frame each slot was last in clear sight ----
   const last = new Float64Array(NSLOTS).fill(-Infinity);
+  // ...and since they were last at least in the edge of vision (SEEN..PERI):
+  // a player held in the peripheral band is known about, if not looked at,
+  // and the counters colour by this one
+  const lastEdge = new Float64Array(NSLOTS).fill(-Infinity);
   let lbGen = 0, lbPending = false, needLook = false;
-  function resetSight() { last.fill(-Infinity); lbGen++; lbPending = false; needLook = true; }
+  function resetSight() { last.fill(-Infinity); lastEdge.fill(-Infinity); lbGen++; lbPending = false; needLook = true; }
 
   // the history, read back from the tables on a seek: the tracked positions
   // of the last LOOK_S and the picked player's poses over them, walked
@@ -350,7 +393,7 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
       const pw = await driver.src.window(Math.floor(fidMin * POSE_PER_TRACKING) - 1, Math.ceil(fidMax * POSE_PER_TRACKING) + 1);
       if (gen !== lbGen || s !== slot) return;
       const pid = pidOfSlot.get(s);
-      const found = new Float64Array(NSLOTS).fill(-Infinity);
+      const found = new Float64Array(NSLOTS).fill(-Infinity), foundEdge = new Float64Array(NSLOTS).fill(-Infinity);
       const L = {};
       for (const k of ['nose', 'lEar', 'rEar', 'lEye', 'rEye', 'midHip']) L[k] = new THREE.Vector3();
       const frL = newFrame(), others = [], tgt = new THREE.Vector3();
@@ -376,12 +419,17 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
           others.push({ x: ww.x, z: ww.z, slot: q });
         }
         for (const ot of others) {
-          if (ot.slot === s || found[ot.slot] > -Infinity) continue;
+          if (ot.slot === s || (found[ot.slot] > -Infinity && foundEdge[ot.slot] > -Infinity)) continue;
           tgt.set(ot.x, TARGET_H, ot.z);
-          if (zoneOf(frL, tgt).zone === 3 && !occluded(frL.eye, ot, others)) found[ot.slot] = a + i;
+          const z = zoneOf(frL, tgt).zone;
+          if (z >= 2 && foundEdge[ot.slot] === -Infinity) foundEdge[ot.slot] = a + i;
+          if (z === 3 && found[ot.slot] === -Infinity && !occluded(frL.eye, ot, others)) found[ot.slot] = a + i;
         }
       }
-      for (let q = 1; q < NSLOTS; q++) if (found[q] > last[q]) last[q] = found[q];
+      for (let q = 1; q < NSLOTS; q++) {
+        if (found[q] > last[q]) last[q] = found[q];
+        if (foundEdge[q] > lastEdge[q]) lastEdge[q] = foundEdge[q];
+      }
     } catch (e) {
       console.warn('[gaze] reading the sightings back', e);
     } finally {
@@ -479,10 +527,14 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
     for (const q of players) {
       if (q === pl || !q.rig.visible || eyeOn) { if (q.seenSprite) q.seenSprite.visible = false; continue; }
       if (!q.seenSprite) { q.seenSprite = makeTextSprite(); q.rig.add(q.seenSprite); }
-      const sp = q.seenSprite, z = zones[q.slot], age = (frame - last[q.slot]) / FPS;
-      let t, fg;
-      if (!isFinite(age)) { t = lbPending ? '\u2026' : '\u2014'; fg = '#9ab'; }
-      else { t = (age < 10 ? age.toFixed(1) : String(Math.round(age))) + ' s'; fg = age < 3 ? '#ffffff' : age < 8 ? '#FFD54F' : '#FF7043'; }
+      // the number is the time since the last clear sight; the colour is how
+      // long they have also been out of the edge of vision: a player held in
+      // the peripheral band for 17 s is known about, not looked at, and reads
+      // white; one out of the field altogether goes amber, then red
+      const sp = q.seenSprite, z = zones[q.slot], age = (frame - last[q.slot]) / FPS, ageE = (frame - lastEdge[q.slot]) / FPS;
+      let t, fg = !isFinite(ageE) || lbPending ? '#9ab' : ageE < 3 ? '#ffffff' : ageE < 8 ? '#FFD54F' : '#FF7043';
+      if (!isFinite(age)) t = lbPending ? '\u2026' : '\u2014';
+      else t = (age < 10 ? age.toFixed(1) : String(Math.round(age))) + ' s';
       let text;
       if (!fresh) { text = '? ' + t; fg = '#9ab'; }                       // the gaze is a guess
       else if (z === 3) { text = '\u25cf now'; fg = '#00E676'; }
@@ -511,11 +563,26 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
   // ---- the eye view ----
   let eyeOn = false, eyeInit = false, saved = null, hiddenPl = null;
   let size = Math.min(2048, Math.max(256, parseInt(params?.get('eyesize')) || 1024));
+  // The dials: how the periphery is drawn is a judgement, not a measurement
+  // (a camera-sharp picture shows what is in front of the eyes, a retina-
+  // faithful one what a single glance resolves, and neither is how seeing
+  // feels, since the viewer's own eye roams the screen), so each layer's
+  // strength is a URL parameter. f is the fraction of the way to the limit.
+  //   eyeblur      degrees a texel at the limit (0 sharp, 0.6 a little soft, 3 the retina)
+  //   eyeblurfrom  where the softening starts, as f (0.3; 0.05 for a fovea)
+  //   eyegrey      how much colour drains by the limit, 0..1 (0)
+  //   eyegreyfrom  where the draining starts, as f (0.3)
+  //   eyefade      how far the picture runs out into black by the limit, 0..1 (0)
+  //   eyefadefrom  where the run-out starts, as f (0.5)
+  const dial = (k, d) => { const x = parseFloat(params?.get(k)); return Number.isFinite(x) ? x : d; };
   const eyeMat = new THREE.ShaderMaterial({
     depthTest: false, depthWrite: false,
     uniforms: {
       tCube: { value: null }, uScale: { value: new THREE.Vector2(1, 1) }, uCy: { value: 0 }, uK: { value: EYE_K },
       uKnown: { value: 1 }, uTexel: { value: 90 / 1024 }, uSeen: { value: SEEN_DEG }, uPeri: { value: PERI_DEG },
+      uBlur: { value: dial('eyeblur', 0.6) }, uBlurFrom: { value: dial('eyeblurfrom', 0.3) },
+      uGrey: { value: dial('eyegrey', 0) }, uGreyFrom: { value: dial('eyegreyfrom', 0.3) },
+      uFade: { value: dial('eyefade', 0) }, uFadeFrom: { value: dial('eyefadefrom', 0.5) },
       uTemp: { value: TEMP_DEG }, uUp: { value: UP_DEG }, uDown: { value: DOWN_DEG } },
     vertexShader: EYE_VERT, fragmentShader: EYE_FRAG });
   const quadScene = new THREE.Scene(), quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -704,6 +771,7 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
       if (zone === 3 && occluded(fr.eye, q.rig.position, others)) zone = 2;
       zones[q.slot] = zone;
       if (fresh && zone === 3) last[q.slot] = frame;      // a sighting counts on the data, not the eased picture
+      if (fresh && zone >= 2) lastEdge[q.slot] = frame;
     }
     updateLabels(pl, frame, zones, sure);
     chip(pl, sure);
@@ -730,5 +798,6 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
 
   return { select, tick, render, enterEye, exitEye,
            get slot() { return slot; }, get eyeOn() { return eyeOn; }, get frame() { return fr; }, get last() { return last; },
+           get lastEdge() { return lastEdge; },
            get state() { return { known, fresh: clock - lastDataT < HOLD, lastDataT, clock, lbPending, size }; } };
 }

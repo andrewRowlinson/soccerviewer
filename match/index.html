@@ -529,7 +529,10 @@ renderer.setAnimationLoop(() => {
 
   // ---- tv follow and 🚁 follow (camera.js): aim and zoom the broadcast
   // camera at what it was framing; scroll the plan so the ball stays in view
-  tickFollow(dt, sought, win, i0, i1, k, leashSlot);
+  // the picked player (gaze.js) is the hover's second subject and sets its way
+  // up (their team attacks up the screen), except through their eyes
+  const heliPick = gaze && gaze.slot && !gaze.eyeOn ? players[gaze.slot - 1] : null;
+  tickFollow(dt, sought, win, i0, i1, k, leashSlot, heliPick);
 
   // what the picked player can see (gaze.js): the field on the turf and
   // the sightings over the others' heads, or the eye point of the eye view
