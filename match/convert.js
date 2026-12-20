@@ -28,7 +28,14 @@ async function runSQL(conn, sql) {
   }
 }
 
-const APP_ROOT = new URL('..', import.meta.url).href.replace(/\/$/, '');
+// The app's root: one level above this file, both as served from the source
+// (match/convert.js) and as built (assets/<chunk>.js). The step up is a
+// variable on purpose: Vite rewrites a string literal inside
+// new URL(..., import.meta.url) as an asset reference, and in the dev server
+// the project root came out as an /@fs/<disk path> URL where the extensions
+// are not served; a plain URL resolves at run time on any port.
+const UP = '..';
+const APP_ROOT = new URL(UP, import.meta.url).href.replace(/\/$/, '');
 
 async function wasmUrlFor(url) {
   try {
