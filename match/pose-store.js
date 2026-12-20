@@ -266,7 +266,8 @@ export async function openPoseStore(matchId, scale = 1) {
   if (meta.version !== 1 || meta.rec !== REC)
     throw new Error(`pose cache version ${meta.version} with ${meta.rec}-byte records: not readable, convert the file again`);
   const idx = new Uint32Array(await (await (await dir.getFileHandle('pose.idx')).getFile()).arrayBuffer());
-  const bin = await (await dir.getFileHandle('pose.bin')).getFile();
+  const binHandle = await dir.getFileHandle('pose.bin');
+  const bin = await binHandle.getFile();
   const n = idx.length / 3;
   const lower = f => {                    // first index whose frame >= f
     let lo = 0, hi = n;
@@ -288,7 +289,18 @@ export async function openPoseStore(matchId, scale = 1) {
         if (a < rMin) rMin = a;
         if (a + c > rMax) rMax = a + c;
       }
-      const dv = new DataView(await bin.slice(rMin * REC, rMax * REC).arrayBuffer());
+      // a File is a snapshot: Chromium refuses to read one once the file's
+      // modification time has moved on, and right after a conversion it
+      // does, the access handle's close landing after the first page took
+      // its File. So each read takes a fresh File, and takes it once more
+      // when the read still fails (the first page after converting read
+      // nothing at all while it held the one File from opening)
+      let buf;
+      for (let attempt = 0; ; attempt++) {
+        try { buf = await (await binHandle.getFile()).slice(rMin * REC, rMax * REC).arrayBuffer(); break; }
+        catch (e) { if (attempt || e?.name !== 'NotReadableError') throw e; await new Promise(r => setTimeout(r, 250)); }
+      }
+      const dv = new DataView(buf);
       for (let i = i0; i < i1; i++) {
         const f = idx[i * 3], a = idx[i * 3 + 1], c = idx[i * 3 + 2];
         const per = new Map();
