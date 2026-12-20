@@ -337,6 +337,43 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
   const camBox = document.getElementById('cam'), camLbl = document.getElementById('camlbl');
   const camTitle = camLbl.title;
   const chipEl = document.getElementById('eyeChip');
+  const chipText = document.createElement('span'), chipAtk = document.createElement('span');
+  chipAtk.innerHTML = ' \u00b7 attacking <svg width="12" height="12" viewBox="-6 -6 12 12" aria-label="arrow">'
+    + '<path d="M0 5V-4M-3.5-0.5 0-4.5 3.5-0.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const chipArrow = chipAtk.querySelector('svg');
+  chipEl.append(chipText, chipAtk);
+
+  // ---- which way they attack ----
+  // A team's end is read from where its keeper stands; the sign is kept per
+  // half for the moments the keeper is not tracked. The chip's arrow points
+  // that way on the screen: up the 🚁 plan, since the plan turns for the
+  // picked player, left or right on tv, and through the eyes a compass —
+  // ahead is up, so an arrow pointing down says the goal is behind them
+  const atkMemo = new Map();                                // teamId → { period, sign }
+  function attackSign(pl, period) {
+    const gk = players.find(p => p.teamId === pl.teamId && p.gk && p.rig.visible);
+    const sign = gk ? -Math.sign(gk.rig.position.x) : 0;
+    if (sign) atkMemo.set(pl.teamId, { period, sign });
+    const m = atkMemo.get(pl.teamId);
+    return sign || (m && m.period === period ? m.sign : 0);
+  }
+  const cR = new THREE.Vector3(), cU = new THREE.Vector3(), cF = new THREE.Vector3();
+  let arrowDeg = null;
+  function pointAttack(pl, period) {
+    const sign = attackSign(pl, period);
+    chipAtk.hidden = !sign;
+    if (!sign) return;
+    // the ground direction up the screen is the camera up's horizontal part
+    // plus the forward's: one of the two vanishes looking straight down
+    // (the plan) and straight ahead (the eyes), never both. Right is right
+    camera.updateMatrixWorld();
+    cR.setFromMatrixColumn(camera.matrixWorld, 0);
+    cU.setFromMatrixColumn(camera.matrixWorld, 1);
+    cF.setFromMatrixColumn(camera.matrixWorld, 2).negate();
+    const gx = cU.x + cF.x, gz = cU.z + cF.z, gn = Math.hypot(gx, gz) || 1;
+    const deg = Math.round(Math.atan2(sign * cR.x, sign * gx / gn) * DEG);
+    if (deg !== arrowDeg) { arrowDeg = deg; chipArrow.style.transform = `rotate(${deg}deg)`; }
+  }
 
   function select(s) {
     if (s === slot) return;
@@ -563,7 +600,7 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
                 : fresh ? (eyeOn ? 'through their eyes' : 'what they can see')
                 : 'no body pose \u2014 facing is the viewer\u2019s guess';
     const t = `\ud83d\udc41 ${name} \u00b7 ${state}`;
-    if (chipEl.textContent !== t) chipEl.textContent = t;
+    if (chipText.textContent !== t) chipText.textContent = t;
     chipEl.classList.add('on');
     chipEl.classList.toggle('guess', !fresh);
   }
@@ -802,6 +839,7 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
       if (pl.nameSprite) pl.nameSprite.visible = false;
       tickEye(dt, sought);
     }
+    pointAttack(pl, ctx.win.period[ctx.i0]);              // after the camera is posed for the frame
   }
 
   return { select, tick, render, enterEye, exitEye,
