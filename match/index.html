@@ -124,6 +124,9 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { bootDuckDB, readCached } from './convert.js';
 import { createPitch } from './pitch.js';
+import { normHex, inkOn, ringOf, numberInk, kitTexture, computeKits } from './kits.js';
+import { ICON_TRACKED, ICON_POSITION, ICON_POSED, trackedTex, posedTex, guessTex,
+         makeIcon, makeClipSprite, drawClipSprite, makeNameSprite } from './markers.js';
 import { CLIPS, ACTION_CLIPS, CONTACT_POINT, RUNGS, IDLE_OUT, IDLE_IN, JOG_MIN_RATE,
          GETUP_SLOW, TACKLE_REACH, baseKey, loadClips, timeActions, throwTiming } from './clips.js';
 import { noiseTexture, grassTextures, netTexture, makeSky, makeEnvironment, makeGround,
@@ -134,13 +137,6 @@ import clipsUrl from './assets/clips.glb?url';
 import sculptUrl from './assets/player.glb?url';
 
 const PARAMS = new URLSearchParams(location.search);
-
-// clean the colors string
-const normHex = v => {
-  if (!v) return null;
-  const h = String(v).trim().replace(/^#?/, '#').toLowerCase();
-  return /^#[0-9a-f]{6}$/.test(h) ? h : null;
-};
 
 // ?match= must be a SkillCorner match id (digits only). It becomes a URL
 // path and an OPFS directory name, so anything else is rejected and the
@@ -1995,142 +1991,6 @@ const allActions = [...actionsBySlot.entries()]
     ({ seq: a.seq, key: a.key, release: a.release, post: a.post, slot })))
   .sort((a, b) => a.seq - b.seq);
 
-// Kit textures are painted onto the GRF kit atlas as horizontal bands
-// (fractions must match the atlas layout baked into the glbs). The sculpted
-// mesh adds two bands: 0.760–0.98 "hands" (skin tone, or glove colour for
-// the keeper), 0.98–1.0 "shadow" (dark interior seen up a sleeve/leg
-// opening — kept clear of the sock band's UV edge so filtering cannot bleed
-// dark onto sock tops).
-const kitTexCache = new Map();
-// Shirt numbers use the original GRF atlas UVs: shirt front = u<0.5, back =
-// u>0.5. Placement follows the GRF kit_template layout.
-// Ink colour for a shirt — the number on the back and the HUD pill text
-// share the answer. The feed ships number_color, used only while the shirt
-// is still the feed's shirt: a swatch or ?home=/?away= override can set
-// anything, so once the shirt changes, fall back to a luminance pick.
-function numberInk(team, shirt) {
-  const feedShirt = normHex(team === 1 ? match.home_kit : match.away_kit);
-  const feedInk = normHex(team === 1 ? match.home_number : match.away_number);
-  if (feedInk && feedShirt && feedShirt === normHex(shirt)) return feedInk;
-  return inkOn(shirt);
-}
-// ink at half strength, for a hairline around a pill
-function ringOf(ink) {
-  const n = parseInt(String(ink).slice(1), 16);
-  return isFinite(n) ? `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},0.55)`
-                     : 'transparent';
-}
-// white or near-black, whichever reads on this shirt
-function inkOn(hex) {
-  const n = parseInt(String(hex).slice(1), 16);
-  if (!isFinite(n)) return '#f5f6f8';
-  const lum = (0.2126 * (n >> 16 & 255) + 0.7152 * (n >> 8 & 255)
-             + 0.0722 * (n & 255)) / 255;
-  return lum > 0.45 ? '#101317' : '#f5f6f8';
-}
-
-function kitTexture(shirt, shorts, sock, hands, number, ink = null) {
-  ink = ink || inkOn(shirt);
-  const key = `${shirt}|${shorts}|${sock}|${hands}|${number ?? ''}|${ink}`;
-  if (kitTexCache.has(key)) return kitTexCache.get(key);
-  const W = 512, H = 512;
-  const c = document.createElement('canvas');
-  c.width = W; c.height = H;
-  const g = c.getContext('2d');
-  g.fillStyle = '#0a0a0a'; g.fillRect(0, 0, W, H);
-  g.fillStyle = shirt;  g.fillRect(0, 0, W, Math.round(0.397 * H));
-  g.fillStyle = shorts; g.fillRect(0, Math.round(0.397 * H), W,
-                                   Math.round((0.567 - 0.397) * H) + 1);
-  g.fillStyle = sock;   g.fillRect(0, Math.round(0.567 * H), W,
-                                   Math.round((0.760 - 0.567) * H) + 1);
-  g.fillStyle = hands;  g.fillRect(0, Math.round(0.760 * H), W,
-                                   Math.round((0.98 - 0.760) * H) + 1);
-  g.fillStyle = '#14171c';
-  g.fillRect(0, Math.round(0.98 * H), W, H - Math.round(0.98 * H));
-  // shorts trims in the ink colour: a stripe down each outer seam (the atlas
-  // unwraps each leg about its thigh, outer seams at u 0.625 and 0.375) and
-  // a 1.5 cm hem band (v 0.40 at the waist, 0.56 at the hem, 2.5 px per cm)
-  g.fillStyle = ink;
-  const sy = Math.round(0.397 * H), sh = Math.round((0.567 - 0.397) * H) + 1;
-  for (const u of [0.375, 0.625])
-    g.fillRect(Math.round((u - 0.0117) * W), sy, Math.round(0.0234 * W), sh);
-  g.fillRect(0, Math.round(0.554 * H), W, sy + sh - Math.round(0.554 * H));
-  if (number != null) {
-    g.fillStyle = ink;
-    g.textAlign = 'center'; g.textBaseline = 'middle';
-    // placement follows the kit's atlas: the torso unwraps around the
-    // spine at u=0.750 (the back between the sleeves spans u 0.59-0.91),
-    // v runs from the collar (0.02) to the hem (0.33), so v=0.12 is between
-    // the shoulder blades. A texel there is twice as tall as it is wide
-    // (1.0 m per u, 2.05 m per v on the mesh), so the glyphs are drawn
-    // twice as wide to keep their proportions on the shirt. Over-wide
-    // numbers condense (x-scale only) rather than shrink, so digit height
-    // matches on "9" and "23" and neither wraps onto the sleeves.
-    const ASPECT = 2.0;
-    const draw = (num, cx, cy, size, maxW) => {
-      g.font = `900 ${size}px system-ui`;
-      const w = g.measureText(num).width * ASPECT;
-      const sx = (w > maxW ? maxW / w : 1) * ASPECT;
-      g.save(); g.translate(cx, cy); g.scale(sx, 1);
-      g.fillText(num, 0, 0); g.restore();
-    };
-    draw(number, Math.round(0.750 * W), Math.round(0.12 * H),
-         Math.round(0.14 * H), Math.round(0.28 * W));                // back
-    // no chest number — real kits carry the front number on the shorts,
-    // which needs the shorts-band UV orientation measured first
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.flipY = false;                     // glTF UV convention
-  tex.colorSpace = THREE.SRGBColorSpace;
-  kitTexCache.set(key, tex);
-  return tex;
-}
-
-// Status icons above the head (camera-facing sprites): turquoise ▼ =
-// camera-detected, red-orange × = extrapolated. Colour-blind safe: the hues
-// differ under deutan simulation, the shapes differ, and the dark outlines
-// carry the edge against grass (no saturated hue clears 3:1 on mid-green).
-// With a pose file driving the players the marker says what the data gives:
-// a green double chevron while the body pose is driven from it, a yellow ▼
-// while only the position is; the × is unchanged. Shape and hue both
-// change, so the three states hold up without colour.
-const ICON_TRACKED = '#00F5D4';
-const ICON_POSITION = new THREE.Color('#FFD54F');
-const ICON_POSED = new THREE.Color('#00E676');
-function iconTexture(draw) {
-  const c = document.createElement('canvas');
-  c.width = c.height = 64;
-  draw(c.getContext('2d'));
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-const trackedTex = iconTexture(g => {   // white: the sprite's material colour tints it
-  g.fillStyle = '#FFFFFF';
-  g.strokeStyle = 'rgba(0,0,0,0.55)'; g.lineWidth = 6; g.lineJoin = 'round';
-  g.beginPath(); g.moveTo(10, 14); g.lineTo(54, 14); g.lineTo(32, 52); g.closePath();
-  g.stroke(); g.fill();
-});
-const posedTex = iconTexture(g => {     // double chevron, white like trackedTex
-  g.fillStyle = '#FFFFFF';
-  g.strokeStyle = 'rgba(0,0,0,0.55)'; g.lineWidth = 6; g.lineJoin = 'round';
-  for (const y of [4, 34]) {
-    g.beginPath(); g.moveTo(10, y); g.lineTo(54, y); g.lineTo(32, y + 26); g.closePath();
-    g.stroke(); g.fill();
-  }
-});
-const guessTex = iconTexture(g => {
-  // bold × — a '?' glyph is too thin at pitch zoom
-  const arms = () => {
-    g.beginPath();
-    g.moveTo(15, 15); g.lineTo(49, 49);
-    g.moveTo(49, 15); g.lineTo(15, 49);
-    g.stroke();
-  };
-  g.lineCap = 'round';
-  g.strokeStyle = 'rgba(0,0,0,0.55)'; g.lineWidth = 22; arms();
-  g.strokeStyle = '#FF7043'; g.lineWidth = 15; arms();
-});
 // "names" toggle: player name sprites above the head, using the same
 // camera-facing sprite setup as the status icons, stacked above the ▼/×.
 // Off by default (22 labels is clutter); sprites build lazily on first toggle.
@@ -2146,112 +2006,8 @@ addEventListener('keydown', e => {
       && !/INPUT|SELECT|BUTTON/.test(e.target.tagName))
     clipsOn = !clipsOn;
 });
-function makeClipSprite() {
-  const c = document.createElement('canvas');
-  c.width = 512; c.height = 80;
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  const s = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: t, transparent: true, opacity: 0.95, depthWrite: false, toneMapped: false }));
-  s.center.set(0.5, -4.6);   // stacked clear above the icons and name pill
-  s.position.y = 1.9;
-  s.scale.set(1.5, 0.25, 1);
-  return s;
-}
-function drawClipSprite(s, label) {
-  const c = s.material.map.image;
-  const g = c.getContext('2d');
-  g.clearRect(0, 0, c.width, c.height);
-  g.font = '700 44px ui-monospace, Menlo, monospace';
-  g.textAlign = 'center'; g.textBaseline = 'middle';
-  const w = Math.min(500, g.measureText(label).width + 30);
-  g.fillStyle = 'rgba(10,14,20,0.85)';
-  g.beginPath(); g.roundRect(256 - w / 2, 8, w, 64, 12); g.fill();
-  g.fillStyle = '#9ef7d0';
-  g.fillText(label, 256, 40, w - 20);
-  s.material.map.needsUpdate = true;
-}
-// Same pill as the HUD team name, in kit colour, so the label shows which
-// side without being read — plain outlined text left that to the shirt,
-// which is hardest to see at pitch zoom.
-function makeNameSprite(pl) {
-  const c = document.createElement('canvas');
-  c.width = 512; c.height = 128;
-  const g = c.getContext('2d');
-  const label = pl.number != null ? `${pl.number}  ${pl.name ?? ''}` : (pl.name ?? '?');
-  g.font = '700 54px system-ui';
-  g.textAlign = 'center'; g.textBaseline = 'middle';
-  const shirt = pl.gk ? kits[pl.teamId].gk : kits[pl.teamId].shirt;
-  const ink = pl.gk ? inkOn(shirt) : numberInk(pl.teamId, shirt);
-  const w = Math.min(490, g.measureText(label).width + 44);
-  const x = 256 - w / 2, h = 92, y = 64 - h / 2, r = 18;
-  g.beginPath(); g.roundRect(x, y, w, h, r);
-  g.fillStyle = ringOf(ink);             // hairline, as on the HUD pill
-  g.fill();
-  g.beginPath(); g.roundRect(x + 3, y + 3, w - 6, h - 6, r - 3);
-  g.fillStyle = shirt; g.fill();
-  g.fillStyle = ink;
-  g.fillText(label, 256, 64, w - 30);   // maxWidth condenses long names
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  const s = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: t, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }));
-  s.center.set(0.5, -3.0);
-  s.position.y = 1.9;
-  s.scale.set(1.15, 0.29, 1);
-  return s;
-}
-function makeIcon(tex, color = '#FFFFFF') {
-  const s = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: tex, color, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }));
-  s.scale.set(0.36, 0.36, 1);
-  // anchor at the head, then offset in screen space (center < 0 hangs the
-  // anchor below the quad). A world-space y offset projects onto the body
-  // when the camera looks straight down; screen space clears it at any angle.
-  s.center.set(0.5, -0.85);
-  s.position.y = 1.9;
-  s.visible = false;
-  return s;
-}
-// ---------- kit colours: data-driven, with a contrast guard ----------
-// The feed's kit object carries only jersey_color + number_color — no
-// shorts, socks or GK kit. Shorts and socks take the jersey colour; GK
-// shirts are a palette pick steering away from both team kits, the other
-// keeper and the pitch green. ?home= / ?away= (hex, '#' optional) and the
-// HUD swatches override the shirts.
-// (normHex is defined at the top of the module — the team name pill needs it.)
-// redmean colour distance — cheap, good enough to rank kit clashes
-function colorDist(a, b) {
-  const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
-  const r1 = pa >> 16 & 255, g1 = pa >> 8 & 255, b1 = pa & 255;
-  const r2 = pb >> 16 & 255, g2 = pb >> 8 & 255, b2 = pb & 255;
-  const rm = (r1 + r2) / 2;
-  return Math.sqrt((2 + rm / 256) * (r1 - r2) ** 2 + 4 * (g1 - g2) ** 2
-                 + (2 + (255 - rm) / 256) * (b1 - b2) ** 2);
-}
-const PITCH_GREEN = '#3f6f3a';
-const GK_PALETTE = ['#e67e22', '#c0392b', '#f1c40f', '#8e44ad', '#16a085',
-                    '#e91e63', '#dfe6ef', '#1d2733'];
-// Shirts are used as the feed gives them — never recoloured to resolve a
-// clash. Close colours are only logged: kit records are season-stamped and
-// may not be what was worn. Override via the swatches or ?home=/?away=.
-function computeKits(homeShirt, awayShirt) {
-  if (colorDist(homeShirt, awayShirt) < 110)
-    console.warn(`[kits] home ${homeShirt} and away ${awayShirt} are close`
-      + ` — check the feed's kit records, or set them with the swatches`);
-  const taken = [homeShirt, awayShirt, PITCH_GREEN];
-  const pickGK = () => {   // farthest-from-everything candidate
-    let best = GK_PALETTE[0], bestScore = -1;
-    for (const c of GK_PALETTE) {
-      const score = Math.min(...taken.map(t => colorDist(c, t)));
-      if (score > bestScore) { bestScore = score; best = c; }
-    }
-    taken.push(best);
-    return best;
-  };
-  return { 1: { shirt: homeShirt, gk: pickGK() },
-           2: { shirt: awayShirt, gk: pickGK() } };
-}
+// the kits in use, { 1: { shirt, gk }, 2: { shirt, gk } } by team id (kits.js
+// picks the keeper strips); ?home= / ?away= and the HUD swatches override
 let kits = computeKits(
   normHex(PARAMS.get('home')) || normHex(match.home_kit) || '#204080',
   normHex(PARAMS.get('away')) || normHex(match.away_kit) || '#ffffff');
@@ -2275,7 +2031,7 @@ function applyKits() {
     // number colour
     const tex = kitTexture(shirt, shirt, shirt,
                            pl.gk ? '#e9edf0' : '#927265', pl.number,
-                           pl.gk ? null : numberInk(pl.teamId, shirt));
+                           pl.gk ? null : numberInk(match, pl.teamId, shirt));
     for (const m of pl.kitMats) {
       // the body's kit material ships without a texture: the first map
       // changes the shader program
@@ -2284,7 +2040,7 @@ function applyKits() {
     }
     // collar, cuffs and sock tops in the number colour (the shorts trims
     // are in the atlas)
-    pl.kitUniforms.uTrim.value.set(pl.gk ? inkOn(shirt) : numberInk(pl.teamId, shirt));
+    pl.kitUniforms.uTrim.value.set(pl.gk ? inkOn(shirt) : numberInk(match, pl.teamId, shirt));
   }
 }
 
@@ -2401,8 +2157,8 @@ let renderTeams = () => {};
 // invisibly on top of it; each side is set independently
 {
   renderTeams = () => paintTeams(
-    kits[1].shirt, numberInk(1, kits[1].shirt),
-    kits[2].shirt, numberInk(2, kits[2].shirt),
+    kits[1].shirt, numberInk(match, 1, kits[1].shirt),
+    kits[2].shirt, numberInk(match, 2, kits[2].shirt),
     (team, value) => {
       kits = computeKits(team === 1 ? value : kits[1].shirt,
                          team === 2 ? value : kits[2].shirt);
@@ -2438,7 +2194,7 @@ let renderTeams = () => {};
       tip.style.left = (e.clientX + 14) + 'px';
       tip.style.top = (e.clientY + 10) + 'px';
       tip.style.background = shirt;
-      tip.style.color = best.gk ? inkOn(shirt) : numberInk(best.teamId, shirt);
+      tip.style.color = best.gk ? inkOn(shirt) : numberInk(match, best.teamId, shirt);
       tip.textContent =
         `${best.number != null ? '#' + best.number + ' ' : ''}${best.name ?? ''}`;
     } else tip.style.display = 'none';
@@ -2484,7 +2240,11 @@ function showPlayer(pl, det, dt) {
   pl.icoPosed.scale.set(is, is, 1);
   pl.icoGuess.scale.set(is, is, 1);
   if (namesOn) {
-    if (!pl.nameSprite) { pl.nameSprite = makeNameSprite(pl); pl.rig.add(pl.nameSprite); }
+    if (!pl.nameSprite) {
+      const shirt = pl.gk ? kits[pl.teamId].gk : kits[pl.teamId].shirt;
+      pl.nameSprite = makeNameSprite(pl, shirt, pl.gk ? inkOn(shirt) : numberInk(match, pl.teamId, shirt));
+      pl.rig.add(pl.nameSprite);
+    }
     pl.nameSprite.visible = true;
     pl.nameSprite.material.opacity = a * 0.95;
     const ns = Math.max(1, dist / 50);
