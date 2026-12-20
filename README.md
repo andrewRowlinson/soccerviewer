@@ -50,7 +50,7 @@ The script builds the committed HEAD, commits the result to `gh-pages` and pushe
 | --- | --- |
 | `space` | play / pause |
 | `drag`, `scroll`, `right-drag` | orbit, zoom, pan |
-| `W A S D` | glide across the pitch |
+| `W A S D` | glide across the pitch (`Shift` for double pace) |
 | `←` `→` or `‹ ›` | tap: a frame back / on · hold: rewind / run at the play speed |
 | 🚁 and **tv** | overhead plan that follows the play (click again to swap ends), and the broadcast angle |
 | **moments** | jump to goals, shots and set pieces |

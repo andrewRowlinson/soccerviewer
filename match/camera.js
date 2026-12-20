@@ -21,6 +21,7 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
   const keys = new Set();
   addEventListener('keydown', e => {
     const k = e.key.toLowerCase();
+    if (k === 'shift') keys.add(k);   // held with the keys: double pace
     if (['w','a','s','d'].includes(k)) {
       keys.add(k); e.preventDefault();
       // a pan drops follow modes, like a drag: otherwise the pan and the
@@ -37,7 +38,10 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
     camera.getWorldDirection(panFwd);
     panFwd.y = 0; panFwd.normalize();
     panRight.set(-panFwd.z, 0, panFwd.x);
-    const step = Math.max(camera.position.y, 5) * 0.9 * dt;  // faster when zoomed out
+    // 1.6 x the camera height a second (faster when zoomed out), at least
+    // 13 m/s: a long ball crosses the pitch at 20 m/s and 0.9 x could not
+    // catch it from a low view; Shift doubles it
+    const step = Math.max(camera.position.y, 8) * 1.6 * (keys.has('shift') ? 2 : 1) * dt;
     const move = new THREE.Vector3();
     if (keys.has('w')) move.add(panFwd);
     if (keys.has('s')) move.sub(panFwd);
