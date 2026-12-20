@@ -12,15 +12,18 @@
 // pullScorer runs the scorer's late run onto the strike spot of a glued
 // goal, before the pose anchors on him.
 import { MathUtils } from 'three';
-import { CLIPS, ACTION_CLIPS, RUNGS, IDLE_OUT, IDLE_IN, JOG_MIN_RATE, GETUP_SLOW,
+import { CLIPS, ACTION_CLIPS, RUNGS, SLOW, IDLE_OUT, IDLE_IN, WALK_START, WALK_OUT, WALK_IN, JOG_MIN_RATE, GETUP_SLOW,
          TACKLE_REACH, baseKey } from './clips.js';
+
+const TURN_MIN = 35;      // deg of facing error that starts a standing turn
+const TURN_FOLD = 0.18;   // s, the crossfade out of a turn clip, over which its yaw folds into the rig
 
 // createAnimator(deps) -> { animatePlayer(pl, ctx), pullScorer(gg, ctx) }
 //   ctx, built once per rendered frame: { dt, tlRate, frame, f0, i0, i1, k,
 //   win, at, RAW, poseNow } (see the render loop)
-export function createAnimator({ players, showPlayer, hidePlayer, setClip, setClipInstant,
+export function createAnimator({ players, showPlayer, hidePlayer, setClip, setClipInstant, setBlend,
                                  clipOf, FPS, NSLOTS, toWorld,
-                                 throwsBySlot, actionsBySlot, ghostBySlot, carryBySlot, spansBySlot,
+                                 throwsBySlot, actionsBySlot, ghostBySlot, carryBySlot, holdBySlot, spansBySlot,
                                  MAX_PRE, THROW_SLOW, THROW_PRE, THROW_POST, THROW_SETUP, THROW_CARRY,
                                  effects, ball }) {
   function animatePlayer(pl, ctx) {
@@ -128,7 +131,10 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
     if (gAt) { vw.x = gvx; vw.z = gvz; }
     pl.vx += (vw.x - pl.vx) * 0.15;
     pl.vz += (vw.z - pl.vz) * 0.15;
-    const sp = Math.hypot(pl.vx, pl.vz);
+    // the pace from the speed itself, not the smoothed vector's length: a
+    // turn's opposing velocities cancel in the vector, and the walk cycle
+    // then stopped dead mid-turn while the track went on
+    const sp = Math.hypot(vw.x, vw.z);
     pl.ema += (sp - pl.ema) * 0.2;
 
     // settle phase: glide the thrower onto the spot before the wind-up;
@@ -306,10 +312,10 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
         if (act.standAt && frame >= act.standAt) {
           // stand-up is timeline-driven like every other one-shot, so
           // scrubbing replays it
-          setClipInstant(pl, 'getup');
+          setClipInstant(pl, act.getupKey);
           pl.action.time = MathUtils.clamp(
-            (frame - act.standAt) / FPS / GETUP_SLOW, 0,
-            clipOf.getup.duration - 1e-3);
+            (frame - act.standAt) / FPS / act.getupSlow, 0,
+            clipOf[act.getupKey].duration - 1e-3);
         } else {
           setClipInstant(pl, act.key);
           pl.action.time = MathUtils.clamp(
@@ -380,6 +386,30 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
     const bx = ball.position.x - x, bz = ball.position.z - z;
     const bl = Math.hypot(bx, bz) || 1, vl = Math.hypot(pl.vx, pl.vz) || 1;
 
+    // a keeper with the ball in his hands (events.js holdBySlot: from the
+    // catch to the release): the hold-ball idle, or the hold-ball carry
+    // when he moves, facing the way he goes — never the empty-handed
+    // ladder. The catch and release one-shots run before this and win.
+    const hs = pl.gk && holdBySlot.get(slot);
+    if (hs) for (const h of hs) {
+      if (h.a > f0) break;
+      if (f0 > h.b) continue;
+      const moving = pl.ema > 0.8;
+      setClip(pl, moving ? 'carry' : 'hold', moving
+        ? MathUtils.clamp(pl.ema / CLIPS.carry.speed, 0.4, 1.2) : 1);
+      setBlend(pl, null, 0);
+      if (moving) {
+        const vl2 = Math.hypot(pl.vx, pl.vz) || 1;
+        let d = Math.atan2(pl.vx / vl2, pl.vz / vl2) - pl.yaw;
+        while (d > Math.PI) d -= 2 * Math.PI;
+        while (d < -Math.PI) d += 2 * Math.PI;
+        pl.yaw += d * Math.min(dt * 6, 1);
+        pl.rig.rotation.y = pl.yaw;
+      }
+      pl.mixer.update(dt * tlRate);
+      return;
+    }
+
     // inside a carry span, locomotion comes from the with-ball clip set
     const cs = carryBySlot.get(slot);
     let carrying = false;
@@ -396,9 +426,16 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
     // pl.clipKey holding an action key ('pass_walk', 'chest', 'hold'); the
     // `else` arm below would then hold that frozen pose while he stays above
     // 5.3 m/s. Anything that is not a rung re-enters at the rung for its pace.
+    // the slow rung: the mined walk when the asset has it, else the jog
+    // clip played slowly (clips.js)
+    const hasWalk = !!clipOf.walk;
+    const slow = hasWalk ? 'walk' : 'jog';
+    const idleOut = hasWalk ? WALK_START : IDLE_OUT;
     let tier = pl.clipKey === 'dribble' ? 'sprint'
+             : pl.clipKey === 'carryjog' ? 'jog'
+             : pl.clipKey?.startsWith('side_') ? slow
              : RUNGS.has(pl.clipKey) ? pl.clipKey
-             : pl.ema > 6.3 ? 'sprint' : pl.ema > 0.9 ? 'jog' : 'idle';
+             : pl.ema > 6.3 ? 'sprint' : pl.ema > WALK_OUT ? 'jog' : pl.ema > 0.9 ? slow : 'idle';
     let tx, tz;
     if (pl.gk) {
       const along = (pl.vx * (bx / bl) + pl.vz * (bz / bl)) / vl;  // +1 toward ball
@@ -414,21 +451,25 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
         tx = bx / bl; tz = bz / bl;                     // eyes on the ball
         tier = pl.ema < 0.4 ? 'idle'
              : pl.retreat ? 'back'
-             : (pl.ema > 6.3 ? 'sprint' : 'jog');
+             : (pl.ema > 6.3 ? 'sprint' : pl.ema > WALK_OUT ? 'jog' : slow);
       }
     } else {
       // ladder with hysteresis: a tier change needs a real pace change
-      if (tier === 'idle')      { if (pl.ema > IDLE_OUT) tier = 'jog'; }
+      if (tier === 'idle')      { if (pl.ema > idleOut) tier = slow; }
+      else if (tier === 'walk') { if (pl.ema < IDLE_IN) tier = 'idle';
+                                  else if (pl.ema > WALK_OUT) tier = 'jog'; }
       else if (tier === 'jog')  { if (pl.ema < IDLE_IN) tier = 'idle';
+                                  else if (hasWalk && pl.ema < WALK_IN) tier = 'walk';
                                   else if (pl.ema > 6.3) tier = 'sprint'; }
-      else if (tier === 'throw') { tier = pl.ema > IDLE_OUT ? 'jog' : 'idle'; }
+      else if (tier === 'throw' || tier === 'back') { tier = pl.ema > idleOut ? slow : 'idle'; }
       else                      { if (pl.ema < 5.3) tier = 'jog'; }
       // Facing: continuous blend from ball-facing (stationary) to
       // velocity-facing (moving) — a binary switch visibly snaps players.
-      // The blend must finish BEFORE the walk cycle starts (0.9 m/s), or a
-      // drifting player watches the ball while sliding sideways under an
-      // idle pose. Only a genuinely stationary player watches the ball.
-      const mix = MathUtils.clamp((pl.ema - 0.25) / 0.4, 0, 1);
+      // The blend must finish BEFORE the walk cycle starts, or a drifting
+      // player watches the ball while sliding sideways under an idle pose.
+      // Only a genuinely stationary player watches the ball.
+      const mix = hasWalk ? MathUtils.clamp((pl.ema - 0.2) / 0.3, 0, 1)
+                          : MathUtils.clamp((pl.ema - 0.25) / 0.4, 0, 1);
       tx = (bx / bl) * (1 - mix) + (pl.vx / vl) * mix;
       tz = (bz / bl) * (1 - mix) + (pl.vz / vl) * mix;
       // The man ON the ball is the exception: the ball sits at his feet,
@@ -448,31 +489,130 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
         }
       }
     }
-    // 'back' is the jog clip at negative rate, so jog<->back flips are a
-    // sign change, never a crossfade
-    let key = tier === 'back' ? 'jog' : tier;
-    // carriers at sprint pace get the dribble-touch cycle (jog is already
-    // the with-ball run)
+    // 'back' is the mined backpedal when the asset has it; else the jog
+    // clip at negative rate, so jog<->back flips are a sign change, never a
+    // crossfade
+    let key = tier === 'back' && !clipOf.back ? 'jog' : tier;
+    // the slow tier by travel direction: where the body goes against where
+    // it faces picks the walk, a sidestep or the backpedal (all mined, so
+    // only with the asset). The sectors carry hysteresis, 10 deg each way
+    // of 60 and 120, so a heading wobbling on a boundary does not flicker.
+    // Outfielders face their heading above 0.5 m/s, so this catches the
+    // lag of a turn and the man on the ball holding his facing; keepers
+    // face the ball throughout, so it is their whole slow tier (their
+    // retreat picks 'back' above; a retreat that is really across goes
+    // to a sidestep here).
+    let blendKey = null, blendShare = 0;
+    if ((key === 'walk' || key === 'back') && clipOf.side_l) {
+      let d = Math.atan2(pl.vx, pl.vz) - pl.yaw;
+      while (d > Math.PI) d -= 2 * Math.PI;
+      while (d < -Math.PI) d += 2 * Math.PI;
+      const a = Math.abs(d) * 180 / Math.PI, was = pl.dir;
+      const lo = was === 'side' ? 50 : 70, hi = was === 'back' ? 110 : 130;
+      pl.dir = a < lo ? 'walk' : a < hi || !clipOf.back ? 'side' : 'back';
+      const sideKey = d > 0 ? 'side_l' : 'side_r';
+      key = pl.dir === 'side' ? sideKey : pl.dir;
+      // and the neighbour blended under the main, its share of the result
+      // growing with the angle: a walk 20..60 deg off takes a sidestep
+      // share up to a half at the boundary, a sidestep 60..100 off keeps a
+      // fading walk share, and the same around 120 between the sidestep
+      // and the backpedal. The feet agree because both clips run off the
+      // one gait clock (below). Angled travel then reads as a step that
+      // is partly across, not a walk sliding sideways.
+      const fSide = MathUtils.clamp((a - 20) / 80, 0, 1);      // 0 at 20, 1/2 at 60, 1 at 100
+      const fBack = MathUtils.clamp((a - 100) / 40, 0, 1);     // 0 at 100, 1/2 at 120, 1 at 140
+      if (pl.dir === 'walk') { blendKey = sideKey; blendShare = Math.min(fSide, 0.5); }
+      else if (pl.dir === 'side') {
+        if (a < 100) { blendKey = 'walk'; blendShare = Math.min(1 - fSide, 0.5); }
+        else if (clipOf.back) { blendKey = 'back'; blendShare = Math.min(fBack, 0.5); }
+      } else { blendKey = sideKey; blendShare = Math.min(1 - fBack, 0.5); }
+    } else pl.dir = null;
+    // carriers at sprint pace get the dribble-touch cycle
     if (carrying && !pl.gk && key === 'sprint') key = 'dribble';
+    // (and the GRF with-ball jog when the plain jog is the mined run)
+    else if (carrying && !pl.gk && key === 'jog' && clipOf.jog.mined && clipOf.carryjog) key = 'carryjog';
+    // standing turns, from the data (mined.js turn_<deg>_<l|r>): a
+    // stationary outfielder whose facing is more than a step off turns
+    // with a real turn's footwork, the yaw baked into the clip, the rig
+    // held. When the clip ends, or something else takes the body, the yaw
+    // it turned through is folded into the rig over the crossfade (linear,
+    // as the fade is), so the body never snaps. Without the mined turns the
+    // idle stance pivots, as before.
+    let turning = false;
+    if (!pl.gk && clipOf.turn_45_l) {
+      const it = pl.idleTurn;
+      if (it) {
+        const playing = pl.clipKey === it.key;
+        if (playing) it.started = true;
+        const u = playing ? MathUtils.clamp(pl.action.time / it.dur, 0, 1) : 0;
+        if (key !== 'idle' || (it.started && !playing) || u >= 0.995) {
+          const fold = it.deg * (it.started && !playing ? 0 : u) * Math.PI / 180;
+          pl.foldLeft = fold; pl.foldRate = fold / TURN_FOLD;
+          pl.idleTurn = null;
+        } else { key = it.key; turning = true; }
+      } else if (key === 'idle' && pl.clipKey === 'idle' && !pl.foldLeft && (tx || tz)) {
+        let d = Math.atan2(tx, tz) - pl.yaw;
+        while (d > Math.PI) d -= 2 * Math.PI;
+        while (d < -Math.PI) d += 2 * Math.PI;
+        const deg = Math.abs(d) * 180 / Math.PI;
+        if (deg > TURN_MIN) {
+          const bin = deg < 67.5 ? 45 : deg < 112.5 ? 90 : deg < 157.5 ? 135 : 180;
+          const k = `turn_${bin}_${d > 0 ? 'l' : 'r'}`;     // left = yaw increasing
+          if (clipOf[k]) {
+            pl.idleTurn = { key: k, dur: clipOf[k].duration, deg: d > 0 ? bin : -bin, started: false };
+            key = k; turning = true;
+          }
+        }
+      }
+    }
     const now = performance.now();
     const finalKey = (key !== pl.clipKey && now - pl.switchedAt < 500) ? pl.clipKey : key;
     if (finalKey !== pl.clipKey) pl.switchedAt = now;
     const rate = (tier === 'back' && finalKey === 'jog')
         ? -MathUtils.clamp(pl.ema / CLIPS.jog.speed, 0.3, 0.75)
-      : finalKey === 'idle' ? 1
-      : finalKey === 'jog' ? MathUtils.clamp(pl.ema / CLIPS.jog.speed, JOG_MIN_RATE, 1.25)
-      : MathUtils.clamp(pl.ema / CLIPS.sprint.speed, 0.8, 1.4);
+      : finalKey === 'idle' || finalKey.startsWith('turn_') ? 1
+      : SLOW.has(finalKey) ? MathUtils.clamp(pl.ema / CLIPS[finalKey].speed, 0.35, 1.5)
+      : finalKey === 'jog' || finalKey === 'carryjog' ? MathUtils.clamp(pl.ema / CLIPS[finalKey].speed, JOG_MIN_RATE, 1.5)
+      : MathUtils.clamp(pl.ema / (CLIPS[finalKey]?.speed || CLIPS.sprint.speed), 0.8, 1.4);
     // exiting a moving one-shot (a sprinting kick's follow-through): fade
     // out fast — the outgoing pose is mid-action, and lingering in the
     // blend reads as the kick being held
     setClip(pl, finalKey, rate,
             ACTION_CLIPS[pl.clipKey]?.moving ? 0.1 : 0.18);
-    if (tx || tz) {   // (0,0) = hold facing — a carrier with no known target
+    // the slow tier's gait clock, in walk cycles: the main clip and the
+    // blended neighbour both take their time from it, so their feet agree.
+    // A sidestep cycle (step out, close) is one walking step, so it runs
+    // twice per walk cycle, its closed stance on the walk's feet passing;
+    // the backpedal is a two-step cycle like the walk. The clock advances
+    // at the main clip's rate in its own cycles.
+    if (SLOW.has(finalKey) && clipOf.side_l) {
+      const main = clipOf[finalKey];
+      const cps = finalKey.startsWith('side_') ? rate / (2 * main.duration) : rate / main.duration;
+      pl.gait = ((pl.gait || 0) + dt * tlRate * cps) % 1;
+      const phase = k => k.startsWith('side_') ? (2 * pl.gait + 0.5) % 1 : pl.gait;
+      pl.action.timeScale = 0;
+      pl.action.time = phase(finalKey) * main.duration;
+      // the switch lock may hold the main a moment behind the sector
+      // pick: the neighbour is then the pick itself
+      if (blendKey === finalKey) blendKey = key !== finalKey ? key : null;
+      setBlend(pl, blendKey, blendShare);
+      if (pl.blend) pl.blend.action.time = phase(pl.blend.key) * clipOf[pl.blend.key].duration;
+    } else setBlend(pl, null, 0);
+    if (pl.foldLeft) {
+      // the turn clip's yaw into the rig, at the fade's pace
+      const step = Math.sign(pl.foldLeft) * Math.min(Math.abs(pl.foldLeft), Math.abs(pl.foldRate) * dt * tlRate);
+      pl.yaw += step; pl.foldLeft -= step;
+      if (Math.abs(pl.foldLeft) < 1e-4) pl.foldLeft = 0;
+    } else if ((tx || tz) && !turning) {   // (0,0) = hold facing — a carrier with no known target
       const target = Math.atan2(tx, tz);
       let d = target - pl.yaw;
       while (d > Math.PI) d -= 2 * Math.PI;
       while (d < -Math.PI) d += 2 * Math.PI;
-      pl.yaw += d * Math.min(dt * 8, 1);
+      // a standing outfielder with the turn clips eases only lazily, so a
+      // facing error can build to a turn's worth and the feet turn him;
+      // the quick ease is for the pivot-in-place the clips do not cover
+      const lazy = finalKey === 'idle' && !pl.gk && clipOf.turn_45_l;
+      pl.yaw += d * Math.min(dt * (lazy ? 1.5 : 8), 1);
     }
     pl.rig.rotation.y = pl.yaw;
 

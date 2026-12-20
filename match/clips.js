@@ -8,8 +8,22 @@ import * as THREE from 'three';
 
 export const CLIPS = {
   idle:   { name: 'movement/idle/000_idlelevel1', speed: 0 },
-  jog:    { name: 'ballcontrol/walk/000',         speed: 5.04 },
-  sprint: { name: 'movement/sprint/000_idlelevel1', speed: 7.0 },
+  // mined from the body-pose data (mined.js): the walk and the backpedal,
+  // which GRF never had, each at the median pace of the strides it averages
+  // (speed filled in at load). The throw-in stays GRF: the data's wrists
+  // top out about 1.6 m on a throw (a hand's reach short of a real one,
+  // wrists being its noisiest joints), so an averaged throw keeps the hands
+  // at head height
+  walk:   { mined: 'walk' },
+  back:   { mined: 'back' },
+  side_l: { mined: 'side_l' },       // sidestep to the player's left (travel +x in the rig)
+  side_r: { mined: 'side_r' },
+  // the run and the sprint, mined too (the GRF cycles when the asset lacks
+  // them): each at the median pace of the strides it averages. The GRF jog
+  // is a with-ball cycle; it stays as carryjog for a carrier at jog pace
+  jog:    { mined: 'run',    name: 'ballcontrol/walk/000',           speed: 5.04 },
+  sprint: { mined: 'sprint', name: 'movement/sprint/000_idlelevel1', speed: 7.0 },
+  carryjog: { name: 'ballcontrol/walk/000',         speed: 5.04 },
   throw:  { name: 'highpass/idle/special/000_throw', speed: 0 },
   hold:   { name: 'movement_special/idle/special/000_holdball', speed: 0 },
   carry:  { name: 'movement_special/dribble/special/000_holdball', speed: 3.50 },
@@ -19,16 +33,23 @@ export const CLIPS = {
   // plain idle; the possession ring marks the ball.
   dribble:  { name: 'ballcontrol/sprint/000', speed: 7.0 },
 };
-// GRF has no backpedal cycle (the 180 family turns the body); backpedal is
-// the jog cycle played in reverse.
-export const RUNGS = new Set(['idle', 'jog', 'sprint', 'throw']);
+// Without the mined backpedal (GRF has no backpedal cycle; the 180 family
+// turns the body) backpedal is the jog cycle played in reverse.
+export const RUNGS = new Set(['idle', 'walk', 'back', 'side_l', 'side_r', 'jog', 'sprint', 'throw']);
+// the walk, the sidesteps and the backpedal are one pace tier, told apart
+// by where the body travels against where it faces (animate.js)
+export const SLOW = new Set(['walk', 'back', 'side_l', 'side_r']);
 // GRF ships no slow-walk cycle (steady-state cycles are idle, walk 5.04 m/s
-// and sprint 7.0), so anything between standing and a jog is the jog clip
-// played slowly. A planted idle under tracked drift reads as a glide, so the
-// walk starts early (0.7 m/s) with a stride floor of 1.0 m/s.
-export const IDLE_OUT = 0.7;        // idle -> jog
-export const IDLE_IN = 0.3;         // jog -> idle
-export const JOG_MIN_RATE = 0.2;    // x CLIPS.jog.speed = 1.0 m/s of stride
+// and sprint 7.0): with the mined walk, the ladder is idle / walk / jog /
+// sprint; without it anything between standing and a jog is the jog clip
+// played slowly. A planted idle under tracked drift reads as a glide, so
+// the walk starts early (0.7 m/s) with a stride floor of 1.0 m/s.
+export const IDLE_OUT = 0.7;        // idle -> jog, without the mined walk
+export const WALK_START = 0.45;     // idle -> walk: a glide in the idle stance reads worse than a slow shuffle
+export const IDLE_IN = 0.3;         // walk (or jog) -> idle
+export const WALK_OUT = 2.6;        // walk -> jog: the data's walkers top out about 2.3 m/s
+export const WALK_IN = 2.0;         // jog -> walk
+export const JOG_MIN_RATE = 0.2;    // x the jog clip's speed: about 1 m/s of stride
 
 // event-driven action clips. GRF names describe engine intent, not motion,
 // so each was verified visually against the source animation.
@@ -73,6 +94,17 @@ export const ACTION_CLIPS = {
   bturn_90:  { name: 'movement/idle/090_accel', contact: 0.15, slow: 1.0, travel: 0.1, exitDeg: 90 },
   bturn_135: { name: 'movement/idle/135_accel', contact: 0.15, slow: 1.0, travel: 0.1, exitDeg: 135 },
   bturn_180: { name: 'movement/idle/180_accel', contact: 0.15, slow: 1.0, travel: 0.05, exitDeg: 180 },
+  // the same turns mined from the pose data (a receiver turning with the
+  // ball at his feet), a left and a mirrored right of each; events.js asks
+  // for these and names the GRF turn as the fallback
+  ballturn_45_l:  { mined: true, contact: 0.15, slow: 1.0, travel: 0.1, exitDeg: 45 },
+  ballturn_45_r:  { mined: true, contact: 0.15, slow: 1.0, travel: 0.1, exitDeg: -45 },
+  ballturn_90_l:  { mined: true, contact: 0.15, slow: 1.0, travel: 0.1, exitDeg: 90 },
+  ballturn_90_r:  { mined: true, contact: 0.15, slow: 1.0, travel: 0.1, exitDeg: -90 },
+  ballturn_135_l: { mined: true, contact: 0.15, slow: 1.0, travel: 0.1, exitDeg: 135 },
+  ballturn_135_r: { mined: true, contact: 0.15, slow: 1.0, travel: 0.1, exitDeg: -135 },
+  ballturn_180_l: { mined: true, contact: 0.15, slow: 1.0, travel: 0.05, exitDeg: 180 },
+  ballturn_180_r: { mined: true, contact: 0.15, slow: 1.0, travel: 0.05, exitDeg: -180 },
   // the one-clip version for the full about-face: turn AND pass in a
   // single motion — no chain seam. Body starts facing the OLD way (fx is
   // set to the arrival direction, not the outgoing ball); the travel
@@ -98,13 +130,9 @@ export const ACTION_CLIPS = {
   gk_high:  { name: 'deflect/idle/000_high_holdball',    contact: 0.60, slow: 1.0 },
 
   // The feed does not say HOW the tackle was made: there is no
-  // slide/standing/block field, `interplayer_direction` is null on every
+  // slide/standing/block field and `interplayer_direction` is null on every
   // row, and tacklers' tracking shows them keep running. So `sliding/*`
-  // stays unwired. The feed does carry the geometry (`angle_of_engagement`:
-  // front / side / behind), so the shape of the challenge is data and only
-  // its severity is a guess.
-  // No CONTACT_POINT for any of these: a challenge is not a clean strike, so
-  // the ball keeps its tracked path (same rule as the keeper dives).
+  // stays unwired and a tackle is one of these standing challenges.
   tackle_front:   { name: 'interfere/idle/000_front',   contact: 0.40, slow: 1.0, moving: true },
   tackle_side:    { name: 'interfere/idle/000_side',    contact: 0.40, slow: 1.0, moving: true },
   tackle_stretch: { name: 'interfere/walk/000_stretch', contact: 0.40, slow: 1.0, moving: true },
@@ -125,6 +153,11 @@ export const ACTION_CLIPS = {
   // until the tracked position leaves the fall spot, then this picks him up
   // (trip_t3 finishes face-down, hence the from_front clip)
   getup: { name: 'movement_special/idle/special/000_stand_up_from_front', contact: 0.0, slow: 1.0 },
+  // The slide tackle, the fall and the get-ups were also mined from the
+  // pose data and tried here (mine_clips.mjs --what slide,fall,getup still
+  // builds them): a few dozen samples each, and the median of a few dozen
+  // tumbles made at different moments contorts the trunk however they are
+  // clustered. They are not shipped; the GRF trips and stand-up play.
 };
 // stand-up plays stretched: 0.76 s at 1x reads as a spring
 export const GETUP_SLOW = 1.3;
@@ -145,16 +178,24 @@ export const CONTACT_POINT = {
   bturn_90:  { reach: 0.35, y: null },
   bturn_135: { reach: 0.35, y: null },
   bturn_180: { reach: 0.35, y: null },
+  ballturn_45_l: { reach: 0.35, y: null }, ballturn_45_r: { reach: 0.35, y: null },
+  ballturn_90_l: { reach: 0.35, y: null }, ballturn_90_r: { reach: 0.35, y: null },
+  ballturn_135_l: { reach: 0.35, y: null }, ballturn_135_r: { reach: 0.35, y: null },
+  ballturn_180_l: { reach: 0.35, y: null }, ballturn_180_r: { reach: 0.35, y: null },
   pass_turn180: { reach: 0.42, y: null },
   trap_r90: { reach: 0.35, y: null },
-  gk_ground:{ reach: 0.45, y: 0.25 },
-  gk_knee:  { reach: 0.40, y: 0.55 },
+  // keeper catches: the ball goes to the gloves, where the clip's hands
+  // close (ball.js reads the two wrists), not to a point on the body — the
+  // hands close 20..30 cm from any such point, on nothing. The body
+  // fallbacks are for a skeleton without forearm bones.
+  gk_ground:{ hands: true, reach: 0.45, y: 0.25 },
+  gk_knee:  { hands: true, reach: 0.40, y: 0.55 },
   header:      { bone: 'neck',   lift: 0.16, bodyR: 0.16 },
   header_jump: { bone: 'neck',   lift: 0.16, bodyR: 0.16 },
   chest:       { bone: 'middle', lift: 0.10, bodyR: 0.17 },
   gkthrow:     { bone: 'neck',   lift: 0.10, bodyR: 0.15 },
-  gk_trunk:    { bone: 'middle', lift: 0.00, bodyR: 0.17 },
-  gk_high:     { bone: 'neck',   lift: 0.24, bodyR: 0.13 },
+  gk_trunk:    { hands: true, bone: 'middle', lift: 0.00, bodyR: 0.17 },
+  gk_high:     { hands: true, bone: 'neck',   lift: 0.24, bodyR: 0.13 },
 };
 
 // pass_walk / pass_sprint use the same contact point as pass
@@ -251,10 +292,20 @@ function doubleStride(clip) {
 // ---------- the clip table ----------
 // clipOf[key] is the THREE.AnimationClip to play for a CLIPS or ACTION_CLIPS
 // key: root motion stripped, locomotion cycles doubled to a full stride.
-export function loadClips(animations, dlog) {
+// mined ({ clips, meta }, mined.js) supplies the keys whose spec names a
+// mined clip, when the asset has it; its speed goes on the spec.
+export function loadClips(animations, dlog, mined = { clips: {}, meta: {} }) {
   stripRootMotion(animations);
   const clipOf = {};
   for (const k in CLIPS) {
+    const m = CLIPS[k].mined && mined.clips[CLIPS[k].mined];
+    if (m) {
+      clipOf[k] = m;
+      if (mined.meta[CLIPS[k].mined].speed) CLIPS[k].speed = mined.meta[CLIPS[k].mined].speed;
+      clipOf[k].mined = mined.meta[CLIPS[k].mined];
+      continue;
+    }
+    if (!CLIPS[k].name) continue;                 // mined only, and the asset lacks it: no such rung
     const c = animations.find(a => a.name === CLIPS[k].name);
     if (!c) { console.warn('clip missing from clips.glb:', CLIPS[k].name); continue; }
     if (isHalfStride(c)) {
@@ -267,10 +318,17 @@ export function loadClips(animations, dlog) {
     } else clipOf[k] = c;
   }
   for (const k in ACTION_CLIPS) {
+    if (ACTION_CLIPS[k].mined) {                  // from the pose data; absent when the asset lacks it
+      if (mined.clips[k]) { clipOf[k] = mined.clips[k]; clipOf[k].mined = mined.meta[k]; }
+      continue;
+    }
     const c = animations.find(a => a.name === ACTION_CLIPS[k].name);
     if (c) clipOf[k] = c;
     else console.warn('action clip missing from clips.glb:', ACTION_CLIPS[k].name);
   }
+  // the mined standing turns, turn_<45|90|135|180>_<l|r>: the ladder's
+  // standing turn (animate.js) plays them by facing error and side
+  for (const k in mined.clips) if (k.startsWith('turn_')) { clipOf[k] = mined.clips[k]; clipOf[k].mined = mined.meta[k]; }
   return clipOf;
 }
 
@@ -285,6 +343,7 @@ export function timeActions(actionsBySlot, clipOf, FPS) {
   for (const [slot, arr] of actionsBySlot) {
     const ok = [];
     for (const a of arr) {
+      if (!clipOf[a.key] && a.alt && clipOf[a.alt]) a.key = a.alt;   // a variant the asset lacks: the pooled clip
       if (!clipOf[a.key]) continue;
       const spec = ACTION_CLIPS[a.key];
       a.dur = clipOf[a.key].duration;
@@ -319,12 +378,15 @@ export function timeActions(actionsBySlot, clipOf, FPS) {
       // stand up when the track does: prone until standAt (tracked position
       // leaves the fall spot), then the get-up clip. spec.hold is the fallback
       // when no departure was measured.
-      if (a.standSeq && clipOf.getup) {
+      const gk = 'getup';   // the GRF stand-up, stretched
+      if (a.standSeq && clipOf[gk]) {
+        a.getupKey = gk;
+        a.getupSlow = GETUP_SLOW;
         a.clipEndF = Math.round(a.dur * a.slow * FPS) - a.pre; // tumble lands, frames after seq
         a.standAt = THREE.MathUtils.clamp(
           a.standSeq, a.seq + a.clipEndF + 2, a.seq + 150);
         a.post = a.standAt - a.seq
-               + Math.round(clipOf.getup.duration * GETUP_SLOW * FPS) + 2;
+               + Math.round(clipOf[gk].duration * a.getupSlow * FPS) + 2;
       }
       ok.push(a);
     }
@@ -335,10 +397,12 @@ export function timeActions(actionsBySlot, clipOf, FPS) {
 
 // throw timing: the clip is driven by the timeline so its release pose lands
 // on the ball's first tracked flight frame. The GRF throw clip is only 0.5 s,
-// so it plays slowed with a settle phase before it.
+// so it plays slowed with a settle phase before it; the mined throw is real
+// time, its release where the data's hands opened.
 export function throwTiming(clipOf, FPS) {
-  const THROW_RELEASE_AT = 0.45;   // fraction of the throw clip where hands release
-  const THROW_SLOW = 2.0;          // clip playback stretch
+  const mined = clipOf.throw.mined;
+  const THROW_RELEASE_AT = mined ? mined.release : 0.45;   // fraction of the throw clip where hands release
+  const THROW_SLOW = mined ? 1.0 : 2.0;                    // clip playback stretch
   const THROW_PRE = Math.round(clipOf.throw.duration * THROW_RELEASE_AT * THROW_SLOW * FPS);
   const THROW_POST = Math.round(clipOf.throw.duration * (1 - THROW_RELEASE_AT) * THROW_SLOW * FPS) + 6;
   const THROW_SETUP = 12;          // frames of glide-to-spot + stand before the wind-up

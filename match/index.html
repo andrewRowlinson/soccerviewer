@@ -146,6 +146,7 @@ import { createScene } from './scene.js';
 import { createEffects } from './effects.js';
 import { createUI } from './ui.js';
 import { loadClips, timeActions, throwTiming } from './clips.js';
+import { buildMinedClips } from './mined.js';
 import { adoptBody, createPlayers } from './players.js';
 import { createAnimator } from './animate.js';
 import { createBall } from './ball.js';
@@ -243,7 +244,7 @@ try {
     events = await loadEvents({ conn, match, roster, slotByPid, pitch, FPS, dlog, teamTag });
   else trace('no events cached for this match: tracking only');
 } catch (e) { console.warn('events unavailable:', e); }
-const { throwsBySlot, actionsBySlot, possessionSpans, spansBySlot, carryBySlot,
+const { throwsBySlot, actionsBySlot, possessionSpans, spansBySlot, carryBySlot, holdBySlot,
         ghostBySlot, goalGlues, moments } = events;
 ui.scoreSteps = events.scoreSteps;   // the HUD score reads the running score from here on
 
@@ -304,8 +305,15 @@ window.__viewer.bodyMeasure = bodyMeasure;
 const effects = createEffects({ scene, pitch });
 
 // the animation clips (clips.js): root motion stripped, half-stride cycles
-// doubled, every CLIPS / ACTION_CLIPS key looked up in clips.glb
-const clipOf = loadClips(clipsGlb.animations, dlog);
+// doubled, every CLIPS / ACTION_CLIPS key looked up in clips.glb; the walk,
+// backpedal and throw-in mined from the body-pose data (mined.js) are
+// retargeted onto this body's skeleton first and take their keys
+const mined = buildMinedClips(clipsGlb, restBones, dlog);
+window.__viewer.mined = mined;
+window.__viewer.buildMined = src => buildMinedClips(clipsGlb, restBones, dlog, src);   // debug: rebuild from another mined set
+const clipOf = loadClips(clipsGlb.animations, dlog, mined);
+window.__viewer.clipOf = clipOf;          // debug: play any clip on any player
+window.__viewer.conn = conn;              // debug: query the match's parquet files
 // timing windows (clips.js): pre/post timeline frames either side of each
 // event so the clip's contact instant lands on the release/reception frame
 const MAX_PRE = timeActions(actionsBySlot, clipOf, FPS);
@@ -315,6 +323,7 @@ const { THROW_SLOW, THROW_PRE, THROW_POST, THROW_SETUP, THROW_CARRY } = throwTim
 // the objects throwsBySlot holds, not copies: the pose driver refines a
 // throw's release in place once it has read the thrower's hands
 const allThrows = [...throwsBySlot.values()].flat().sort((a, b) => a.seq - b.seq);
+const allHolds = [...holdBySlot.entries()].flatMap(([slot, arr]) => arr.map(h => ({ slot, ...h }))).sort((a, b) => a.a - b.a);
 
 // flat seq-sorted action list for the contact magnet — one-touch events have
 // near-zero possession spans, so the strike pull needs its own window
@@ -325,7 +334,7 @@ const allActions = [...actionsBySlot.entries()]
 
 // ---------- 7. the 22 players (players.js), and body pose from the data (pose.js) ----------
 // cloned from the one body and dressed
-const { players, applyKits, showPlayer, hidePlayer, setClip, setClipInstant } =
+const { players, applyKits, showPlayer, hidePlayer, setClip, setClipInstant, setBlend } =
   createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, camera, match, ui, actionsBySlot });
 window.__viewer.players = players;
 
@@ -375,7 +384,7 @@ ui.bindPlayers({ players, camera, canvas: renderer.domElement, applyKits });
 // into the net on a goal the track lost
 const { ball, resizeBall, trackBall, goalGlueWindow, placeBall } = createBall({
   ballGlb, scene, camera, players, effects, toWorld, NSLOTS,
-  allThrows, allActions, goalGlues, THROW_CARRY, THROW_PRE });
+  allThrows, allHolds, allActions, goalGlues, THROW_CARRY, THROW_PRE });
 window.__viewer.ball = ball;
 
 // how the viewing camera moves (camera.js): W A S D, the view snaps, tv
@@ -385,8 +394,8 @@ const { applyPan, tickSnap, clampAbovePitch, recenterCamera, tickFollow } =
 
 // what each player's body does this frame, and the scorer's late run (animate.js)
 const { animatePlayer, pullScorer } = createAnimator({
-  players, showPlayer, hidePlayer, setClip, setClipInstant, clipOf, FPS, NSLOTS, toWorld,
-  throwsBySlot, actionsBySlot, ghostBySlot, carryBySlot, spansBySlot,
+  players, showPlayer, hidePlayer, setClip, setClipInstant, setBlend, clipOf, FPS, NSLOTS, toWorld,
+  throwsBySlot, actionsBySlot, ghostBySlot, carryBySlot, holdBySlot, spansBySlot,
   MAX_PRE, THROW_SLOW, THROW_PRE, THROW_POST, THROW_SETUP, THROW_CARRY, effects, ball });
 
 // ---------- 9. the render loop ----------

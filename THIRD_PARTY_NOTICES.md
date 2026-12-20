@@ -7,7 +7,7 @@ repository and with the deployed site, together with their full license texts.
 
 Contents:
 
-1. [3D assets (`match/assets/*.glb`)](#1-3d-assets) — public domain (the Unlicense and CC0 1.0)
+1. [3D assets (`match/assets/*.glb`, `mined_clips.json`)](#1-3d-assets) — public domain (the Unlicense and CC0 1.0); MIT for the mined clips
 2. [three.js](#2-threejs) — MIT
 3. [DuckDB and DuckDB-Wasm](#3-duckdb-and-duckdb-wasm) — MIT
 4. [SkillCorner tracking data](#4-skillcorner-tracking-data) — not distributed
@@ -56,6 +56,42 @@ the glTF export) are covered by this repository's MIT license. The assets
 were assembled with the GPL-licensed Blender add-on
 [MPFB](https://static.makehumancommunity.org/mpfb.html), which is a tool only:
 no MPFB code is distributed with this repository or the site.
+
+### Mined motion clips (`mined_clips.json`)
+
+The walk, run, sprint, backpedal, sidestep, standing-turn and turn-with-the-ball clips in `match/assets/mined_clips.json`
+are averaged joint trajectories computed by `scripts/mine_clips.mjs` from the
+body-pose data that SkillCorner publishes for its open matches
+([SkillCorner/opendata-bodypose](https://huggingface.co/datasets/SkillCorner/opendata-bodypose),
+matches 1925299 and 1996435). SkillCorner releases its open data under the MIT License:
+
+```
+The MIT License
+
+Copyright (c) 2020 SkillCorner. https://skillcorner.com
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+No frame of the pose data itself is distributed: the file holds only the
+averaged motion of thousands of strides and turns, with no player
+identifiable in it.
 
 ### The Unlicense (GameplayFootball assets)
 

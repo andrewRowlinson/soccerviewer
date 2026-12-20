@@ -21,7 +21,7 @@ import { ACTION_CLIPS, CONTACT_POINT } from './clips.js';
 // ctx is the render loop's per-frame context (dt, frame, f0, i0, i1, k,
 // win, at, RAW, poseNow, sought, cutNow).
 export function createBall({ ballGlb, scene, camera, players, effects, toWorld, NSLOTS,
-                             allThrows, allActions, goalGlues, THROW_CARRY, THROW_PRE }) {
+                             allThrows, allHolds = [], allActions, goalGlues, THROW_CARRY, THROW_PRE }) {
   const ball = ballGlb.scene;
   // a size 5 (22 cm, centre-pivot GLB) is a few pixels at pitch zoom, so the
   // ball is drawn larger — by the frame loop, only as far as its picture
@@ -95,6 +95,13 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
       if (f0 < t.seq - THROW_CARRY) break;      // sorted: nothing later can match
       if (f0 > t.seq) continue;
       glueEv = t; break;
+    }
+    // or in a keeper's gloves (events.js holdBySlot, catch to release): the
+    // same glue, the hands' midpoint, no release chord (the throw one-shot
+    // and the tracked flight take over at the span's end)
+    if (!RAW && !glueEv) for (const h of allHolds) {
+      if (h.a > f0) break;
+      if (f0 <= h.b) { glueEv = { slot: h.slot, seq: h.b }; break; }
     }
 
     const b0 = at(i0, 0), b1 = at(i1, 0);
@@ -219,7 +226,16 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
             w = 1;
           }
           let cx, cy, cz;
-          if (spec.bone) {
+          const lf = spec.hands && pl.bones.left_elbow, rf = spec.hands && pl.bones.right_elbow;
+          if (lf && rf) {
+            // the gloves: the ball sits between the two wrists, half a ball
+            // ahead of them, wherever the clip (or the pose) puts the hands
+            wristOf(lf, glueA); wristOf(rf, glueB);
+            glueA.add(glueB).multiplyScalar(0.5);
+            cx = glueA.x + Math.sin(pl.yaw) * BALL_R * 0.5;
+            cz = glueA.z + Math.cos(pl.yaw) * BALL_R * 0.5;
+            cy = Math.max(glueA.y, BALL_R);
+          } else if (spec.bone) {
             // sphere centre rides the bone's animated tilt (local z = up the
             // limb): a leaning header puts the head well forward of the bone
             const b = pl.bones[spec.bone];
@@ -239,7 +255,7 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
           ball.position.x += (cx - ball.position.x) * w;
           ball.position.z += (cz - ball.position.z) * w;
           ball.position.y += (cy - ball.position.y) * w;
-          if (spec.bone) {
+          if (spec.bone && !(lf && rf)) {
             // hard no-clip: the ball may touch the body-part sphere but never
             // sit inside it
             const sep = spec.bodyR + BALL_R;

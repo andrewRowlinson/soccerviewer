@@ -356,8 +356,20 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
 
   function setClip(pl, key, rate, fade = 0.18) {
     if (pl.clipKey !== key) {
+      if (pl.blend && pl.blend.key === key) {
+        // the blended neighbour becomes the main and the main the
+        // neighbour: at a sector boundary the two already share the result
+        // equally, so the swap is exact and needs no fade (setBlend)
+        const main = pl.blend.action;
+        pl.action.stopFading();
+        pl.blend = { key: pl.clipKey, action: pl.action };
+        main.stopFading().setEffectiveWeight(1);
+        pl.action = main; pl.clipKey = key;
+        pl.action.timeScale = rate;
+        return;
+      }
       const next = pl.mixer.clipAction(clipOf[key]);
-      if (key === 'throw') {           // one throw, hold the final pose
+      if (key === 'throw' || key.startsWith('turn_')) {   // one throw or turn, hold the final pose
         next.setLoop(THREE.LoopOnce);
         next.clampWhenFinished = true;
       }
@@ -368,5 +380,27 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
     pl.action.timeScale = rate;
   }
 
-  return { players, applyKits, showPlayer, hidePlayer, setClip, setClipInstant };
+  // a second locomotion clip blended under the main one (animate.js: the
+  // walk, a sidestep and the backpedal by travel direction). share is its
+  // fraction of the result, 0..0.5; the mixer weights the main at 1, so
+  // the neighbour's weight is share / (1 - share). Its time is the
+  // caller's (timeScale 0), locked to the main's cycle.
+  function setBlend(pl, key, share) {
+    const b = pl.blend;
+    if (!key || share < 0.005 || key === pl.clipKey) {
+      if (b) { b.action.fadeOut(0.18); pl.blend = null; }
+      return;
+    }
+    // (isRunning() is false at timeScale 0: ask the mixer instead)
+    if (!b || b.key !== key || !pl.mixer._isActiveAction(b.action)) {
+      if (b) b.action.fadeOut(0.18);
+      const action = pl.mixer.clipAction(clipOf[key]);
+      action.reset().play();
+      action.timeScale = 0;
+      pl.blend = { key, action };
+    }
+    pl.blend.action.setEffectiveWeight(share / (1 - share));
+  }
+
+  return { players, applyKits, showPlayer, hidePlayer, setClip, setClipInstant, setBlend };
 }

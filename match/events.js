@@ -23,6 +23,7 @@ export function emptyEvents() {
     possessionSpans: [],       // sorted [{a, b, slot}] — who is on the ball when
     spansBySlot: new Map(),    // slot -> his own spans (filled after the merge)
     carryBySlot: new Map(),    // slot -> sorted [{a, b}] — running with the ball
+    holdBySlot: new Map(),     // slot -> sorted [{a, b}] — a keeper with the ball in his hands
     ghostBySlot: new Map(),    // slot -> sorted [{a,b,pre,post,x,z}] — events-vs-track ghost touches
     goalGlues: [],             // sorted [{from,to,...}] — carry scored balls over the line
     moments: { goal: [], shot: [], corner: [], fk: [] },   // the moments menu
@@ -201,7 +202,7 @@ async function alignThrowIns({ conn, match, roster, slotByPid, SCALE, FPS, dlog 
 // Returns the keeper receptions (checked for spills by keeperFumbles) and
 // the counts the load-time narration prints.
 async function mapPossessions({ conn, roster, slotByPid, SCALE, FPS, dlog },
-                              { possessionSpans, ghostBySlot, carryBySlot, actionsBySlot }) {
+                              { possessionSpans, ghostBySlot, carryBySlot, holdBySlot, actionsBySlot }) {
   const gkSlots = new Set(roster.filter(p => p.gk).map(p => slotByPid.get(p.player_id)));
   const pr = await conn.query(`
     WITH fr AS (SELECT DISTINCT frame_id, seq FROM 'frames.parquet'),
@@ -297,6 +298,14 @@ async function mapPossessions({ conn, roster, slotByPid, SCALE, FPS, dlog },
       if (!carryBySlot.has(slot)) carryBySlot.set(slot, []);
       carryBySlot.get(slot).push({ a: seqS, b: seqE });
     }
+    // a keeper's handled possession: from the catch (the catch one-shot
+    // runs first and wins while it plays) to the release, he holds or carries
+    // the ball in his hands (animate.js) and the ball rides in the gloves
+    // (ball.js) — not the empty-handed ladder with the ball on a leash
+    if (raw.hand && gkSlots.has(slot) && seqE > seqS + 1) {
+      if (!holdBySlot.has(slot)) holdBySlot.set(slot, []);
+      holdBySlot.get(slot).push({ a: seqS + 1, b: seqE });
+    }
     const push = a => {
       if (!actionsBySlot.has(slot)) actionsBySlot.set(slot, []);
       actionsBySlot.get(slot).push(a);
@@ -377,7 +386,8 @@ async function mapPossessions({ conn, roster, slotByPid, SCALE, FPS, dlog },
             relAct.fx = din.x; relAct.fz = din.z;
           } else {
             const tseq = Math.max(seqS + 4, Math.min(seqS + 8, seqE - 6));
-            push({ seq: tseq, key: `bturn_${bucket}`,
+            push({ seq: tseq, key: `ballturn_${bucket}_${cross < 0 ? 'l' : 'r'}`,   // mined, by side
+                   alt: `bturn_${bucket}`,                                      // the GRF turn when the asset lacks it
                    release: false, sp: 0,
                    turn: cross < 0 ? bucket : -bucket, // left = positive, as trap_l
                    fx: din.x, fz: din.z });            // hold pre-turn facing; the fold turns him
@@ -603,9 +613,9 @@ async function mapChallenges({ conn, slotByPid, FPS, dlog }, { actionsBySlot }) 
       // vSlot: the render loop pulls the tackler onto the victim around the
       // contact frame (two independent optical solves can sit metres apart,
       // leaving the authored reach on empty air)
-      actionsBySlot.get(tSlot).push(
-        { seq, key, release: false, prio: 1, sp: s, fx: 0, fz: 0,
-          vSlot: slotByPid.get(Number(raw.opponent_id)) });
+      const ta = { seq, key, release: false, prio: 1, sp: s, fx: 0, fz: 0,
+                   vSlot: slotByPid.get(Number(raw.opponent_id)) };
+      actionsBySlot.get(tSlot).push(ta);
       nTackles++;
     }
 
@@ -804,7 +814,7 @@ async function glueGoals({ conn, match, slotByPid, SCALE, HALF_L, FPS, dlog }, {
 }
 
 // ---------- the spans, merged and indexed ----------
-function mergeSpans({ possessionSpans, spansBySlot, actionsBySlot, carryBySlot }) {
+function mergeSpans({ possessionSpans, spansBySlot, actionsBySlot, carryBySlot, holdBySlot }) {
   possessionSpans.sort((p, q) => p.a - q.a);
   // bridge micro-gaps: a touch, a few-frame bobble, and the regain read as
   // ONE controlled possession to the eye — holding the leash across the gap
@@ -822,4 +832,5 @@ function mergeSpans({ possessionSpans, spansBySlot, actionsBySlot, carryBySlot }
   }
   for (const arr of actionsBySlot.values()) arr.sort((p, q) => p.seq - q.seq);
   for (const arr of carryBySlot.values()) arr.sort((p, q) => p.a - q.a);
+  for (const arr of holdBySlot.values()) arr.sort((p, q) => p.a - q.a);
 }

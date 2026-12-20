@@ -76,7 +76,7 @@ Some edits remain even in raw mode:
   those gaps, so it covers tracked play only.
 - Throw-in takers are placed on the touchline when they are not tracked.
 - The ball motion is lightly smoothed. The ball never sinks below the turf, and frames with no recorded height are treated as ground level.
-- Without body-pose data, poses, animations and the direction players face derive from x/y positions.
+- Without body-pose data, poses, animations and the direction players face derive from x/y positions. The walk, the run, the sprint, the sidestep, the backpedal and the standing turns (with and without the ball) are real ones all the same: averaged from thousands of strides and turns in SkillCorner's open body-pose data (`scripts/mine_clips.mjs`), and retargeted onto the player at load; the rest of the animations are game clips.
 - Positions are interpolated between frames for smooth playback.
 
 ## The common format
@@ -139,6 +139,6 @@ third-party components below are in
   [GameplayFootball](https://github.com/BazkieBumpercar/GameplayFootball),
   as seen in [Google Research Football](https://github.com/google-research/football). Both projects released those assets into the public domain under [the Unlicense](https://unlicense.org).
 - [DuckDB](https://duckdb.org) (MIT) [three.js](https://threejs.org) (MIT).
-- Open tracking data is available from [SkillCorner opendata](https://github.com/SkillCorner/opendata), and body-pose data for two of its matches from [SkillCorner opendata-bodypose](https://huggingface.co/datasets/SkillCorner/opendata-bodypose).
+- Open tracking data is available from [SkillCorner opendata](https://github.com/SkillCorner/opendata), and body-pose data for two of its matches from [SkillCorner opendata-bodypose](https://huggingface.co/datasets/SkillCorner/opendata-bodypose) (MIT). The walk, run, sprint, sidestep, backpedal, turn and turn-with-the-ball clips are averaged from that body-pose data.
 - Built with [Claude Code](https://claude.com/claude-code), supported by
   Anthropic's open-source [maintainer program](https://claude.com/contact-sales/claude-for-oss).

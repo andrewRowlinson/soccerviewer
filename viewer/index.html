@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>soccerviewer — clip viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #202428; color: #ddd; font: 13px/1.4 system-ui, sans-serif; }
+  canvas { display: block; }
+  #bar { position: fixed; top: 0; left: 0; right: 0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+         padding: 8px 10px; background: rgba(14, 18, 24, 0.82); backdrop-filter: blur(6px); }
+  #bar a { color: #58a6ff; text-decoration: none; }
+  select, button, input[type=range] { font: inherit; }
+  select { max-width: 46vw; background: #1c222b; color: #ddd; border: 1px solid #2c3440; border-radius: 6px; padding: 3px 6px; }
+  button { background: #1c222b; color: #ddd; border: 1px solid #2c3440; border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+  button:hover { background: #26303c; }
+  label { display: inline-flex; gap: 6px; align-items: center; color: #8ab; }
+  #hud { position: fixed; left: 10px; bottom: 10px; max-width: 70vw; color: #cdd6e0; text-shadow: 0 1px 2px #000; }
+  #hud b { color: #fff; }
+  #hud .k { color: #8ab; }
+  #err { position: fixed; top: 48px; left: 10px; color: #ff8a80; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <a href="../">soccerviewer</a>
+  <select id="clips" title="clip"></select>
+  <button id="replay" title="play the clip again from the start (one-shots stop at their last frame)">⟲ replay</button>
+  <label>speed <input id="speed" type="range" min="0.1" max="1.5" step="0.1" value="0.5"> <span id="speedv">0.5×</span></label>
+  <label><input id="freeze" type="checkbox"> freeze at <input id="frac" type="range" min="0" max="1" step="0.01" value="0.5" style="width:120px"> <span id="fracv">0.50</span></label>
+  <label><input id="gk" type="checkbox"> keeper</label>
+</div>
+<div id="hud"></div>
+<div id="err"></div>
+<script type="module">
+// The clip viewer: one player on the centre spot, in the match page's own
+// stadium, playing any animation the match page can play — the clips
+// mined from the body-pose data (mined.js, retargeted onto the body at
+// load exactly as the match does it), the viewer's named keys (clips.js
+// CLIPS and ACTION_CLIPS, GRF or mined, as they resolve) and every raw
+// clip in clips.glb. ?clip=<name or key> opens on one; &t=<0..1> freezes
+// it at that fraction of its length (for eyeballing a contact frame).
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createPitch } from '../match/pitch.js';
+import { createScene } from '../match/scene.js';
+import { adoptBody, createPlayers } from '../match/players.js';
+import { buildMinedClips } from '../match/mined.js';
+import { loadClips, CLIPS, ACTION_CLIPS } from '../match/clips.js';
+import ballUrl from '../match/assets/ball.glb?url';
+import clipsUrl from '../match/assets/clips.glb?url';
+import sculptUrl from '../match/assets/player.glb?url';
+
+const PARAMS = new URLSearchParams(location.search);
+const DEBUG = PARAMS.has('debug');
+const dlog = (...a) => { if (DEBUG) console.log(...a); };
+const hud = document.getElementById('hud'), err = document.getElementById('err');
+addEventListener('error', e => { err.textContent = String(e.message || e); });
+addEventListener('unhandledrejection', e => { err.textContent = String(e.reason?.message || e.reason); });
+
+// ---------- the stadium and the one body, as the match page builds them ----------
+const pitch = createPitch({ length: 105, width: 68 });
+const { scene, camera, renderer, controls } = createScene({ dpr: PARAMS.get('dpr'), pitch });
+const hooks = [];
+window.__viewer = { scene, camera, controls, renderer, hooks };
+const loader = new GLTFLoader();
+const [ballGlb, clipsGlb, sculptGlb] = await Promise.all([ballUrl, clipsUrl, sculptUrl].map(u => loader.loadAsync(u)));
+const { restBones, bodyMeasure } = adoptBody(clipsGlb, sculptGlb, dlog);
+const mined = buildMinedClips(clipsGlb, restBones, dlog);
+const clipOf = loadClips(clipsGlb.animations, dlog, mined);
+Object.assign(window.__viewer, { clipsGlb, sculptGlb, restBones, mined, clipOf, ballGlb });
+
+// two players of one made-up team: an outfielder and a keeper (gloves on),
+// one shown at a time
+const roster = [{ team_id: 1, number: 8, name: 'outfield', gk: false },
+                { team_id: 1, number: 1, name: 'keeper', gk: true }];
+const match = { home_kit: '#f08a24', home_number: '#ffffff', away_kit: '#ffffff', away_number: '#101317' };
+const ui = { kits: { 1: { shirt: '#f08a24', gk: '#3fae6c' } }, names: false, clips: false, frame: 0 };
+const { players, showPlayer } = createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, camera, match, ui, actionsBySlot: new Map() });
+window.__viewer.players = players;
+for (const pl of players) {
+  pl.rig.position.set(0, 0, 0); pl.rig.rotation.y = 0;
+  // no tracking here, so no status icon above the head
+  pl.icoTracked.visible = pl.icoGuess.visible = pl.icoPosed.visible = false;
+}
+
+// the ball, resting by the centre spot for scale
+const ball = ballGlb.scene; ball.position.set(0.6, 0.11, 0.9); ball.traverse(o => { if (o.isMesh) { o.castShadow = true; } }); scene.add(ball);
+
+// ---------- the clip list ----------
+// mined: by key, with the sample count; keys: CLIPS and ACTION_CLIPS as
+// they resolve (GRF name or mined); GRF: every clip in clips.glb by name
+const sel = document.getElementById('clips');
+const entries = [];
+const group = (label, items) => {
+  if (!items.length) return;
+  const g = document.createElement('optgroup'); g.label = label;
+  for (const it of items) { entries.push(it); g.appendChild(new Option(it.label, String(entries.length - 1))); }
+  sel.appendChild(g);
+};
+const minedKeys = Object.keys(mined.clips).sort();
+group(`mined from the body-pose data (${minedKeys.length})`, minedKeys.map(k => {
+  const m = mined.meta[k], base = k.replace(/_[lr]$/, '');
+  const n = (mined.meta[base] ?? m)?.n;
+  return { label: `${k}${n ? `  ·  ${n} samples` : ''}${m?.speed ? `  ·  ${m.speed} m/s` : ''}`, clip: mined.clips[k], loop: m?.kind === 'loop', name: k };
+}));
+const keyItems = [];
+for (const k of Object.keys(CLIPS)) if (clipOf[k]) keyItems.push({ label: `${k}  ·  ladder  ·  ${clipOf[k].mined ? 'mined' : CLIPS[k].name}`, clip: clipOf[k], loop: true, name: k });
+for (const k of Object.keys(ACTION_CLIPS)) if (clipOf[k]) keyItems.push({ label: `${k}  ·  action  ·  ${clipOf[k].mined ? 'mined' : ACTION_CLIPS[k].name}`, clip: clipOf[k], loop: false, name: k });
+group(`the viewer's keys (${keyItems.length})`, keyItems);
+group(`clips.glb, GRF (${clipsGlb.animations.length})`, clipsGlb.animations.map(c => ({ label: c.name, clip: c, loop: /movement|ballcontrol|walk|sprint|idle/.test(c.name) && !/accel|turn/.test(c.name), name: c.name })));
+
+// ---------- playback ----------
+const speed = document.getElementById('speed'), speedv = document.getElementById('speedv');
+const freeze = document.getElementById('freeze'), frac = document.getElementById('frac'), fracv = document.getElementById('fracv');
+const gkBox = document.getElementById('gk');
+let current = null, action = null;
+const who = () => players[gkBox.checked ? 1 : 0];
+function play(i) {
+  const it = entries[i]; if (!it) return;
+  current = it;
+  for (const pl of players) { pl.mixer.stopAllAction(); pl.rig.visible = false; }
+  const pl = who();
+  action = pl.mixer.clipAction(it.clip);
+  action.setLoop(it.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+  action.clampWhenFinished = true;
+  action.reset().play();
+  pl.action = action; pl.clipKey = it.name;
+  pl.wasVisible = false;
+  const m = mined.meta[it.name] ?? mined.meta[it.name.replace(/_[lr]$/, '')];
+  hud.innerHTML = `<b>${it.name}</b> <span class="k">${it.clip.duration.toFixed(2)} s · ${it.loop ? 'loop' : 'one-shot'}`
+    + (m ? ` · mined from ${m.n} samples${m.speed ? ` at ${m.speed} m/s` : ''}${m.exitDeg ? ` · turns ${m.exitDeg}°` : ''}` : '')
+    + `</span><br><span class="k">drag to orbit · scroll to zoom · ?clip=${encodeURIComponent(it.name)}${freeze.checked ? `&t=${frac.value}` : ''}</span>`;
+  sel.value = String(i);
+  history.replaceState(null, '', `?clip=${encodeURIComponent(it.name)}${freeze.checked ? `&t=${frac.value}` : ''}`);
+}
+sel.onchange = () => play(+sel.value);
+document.getElementById('replay').onclick = () => { if (current) play(entries.indexOf(current)); };
+gkBox.onchange = () => { if (current) play(entries.indexOf(current)); };
+speed.oninput = () => { speedv.textContent = `${(+speed.value).toFixed(1)}×`; };
+frac.oninput = () => { fracv.textContent = (+frac.value).toFixed(2); freeze.checked = true; };
+
+// ?clip= by key or GRF name; &t= freezes
+const wanted = PARAMS.get('clip');
+let start = wanted ? entries.findIndex(e => e.name === wanted) : -1;
+if (start < 0) start = entries.findIndex(e => e.name === 'walk');
+if (PARAMS.get('t') !== null) { freeze.checked = true; frac.value = PARAMS.get('t'); fracv.textContent = (+frac.value).toFixed(2); }
+play(Math.max(0, start));
+
+// ---------- camera and loop ----------
+controls.target.set(0, 0.9, 0);
+camera.position.set(3.2, 1.7, 4.2);
+controls.minDistance = 1;
+camera.updateProjectionMatrix();
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  const pl = who();
+  showPlayer(pl, true, dt);
+  pl.icoTracked.visible = false;
+  if (action) {
+    if (freeze.checked) { action.time = +frac.value * (current.clip.duration - 1e-4); action.paused = true; pl.mixer.update(0); }
+    else { action.paused = false; pl.mixer.update(dt * +speed.value); }
+  }
+  pl.rig.updateMatrixWorld(true);
+  for (const h of hooks) h(dt);
+  controls.update();
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
