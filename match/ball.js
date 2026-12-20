@@ -25,10 +25,14 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
   const ball = ballGlb.scene;
   // a size 5 (22 cm, centre-pivot GLB) is a few pixels at pitch zoom, so the
   // ball is drawn larger — by the frame loop, only as far as its picture
-  // needs (BALL_MIN_PX across), never beyond 1.6×, and at true size up close.
-  // Its visual radius follows: the leash, the glue, the clearances, the spin
-  // and the shadow all read BALL_R
+  // needs (BALL_MIN_PX across), never beyond BALL_MAX (from a hover 145 m up
+  // that is what the 7 px take; a 1.6× ball was 2 px there, lost among the
+  // players), and at true size up close. Through a player's eyes the loop
+  // caps it at 1.6×: a ball 50 m off is small, and that is the point. Its
+  // visual radius follows: the leash, the glue, the clearances, the spin and
+  // the shadow all read BALL_R
   const BALL_MIN_PX = 7;               // CSS px the ball's diameter should span
+  const BALL_MAX = 5;
   let ballScale = 1.6, BALL_R = 0.11 * ballScale;
   ball.scale.setScalar(ballScale);
   // a held ball keeps clear of these body spheres: [bone, lift along it, radius]
@@ -67,14 +71,14 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
   let gg = null;           // this frame's goal-line glue window
 
   // the ball's size for this frame, from how big a real one would look
-  function resizeBall() {
+  function resizeBall(maxScale = BALL_MAX) {
     // the ball's size for this frame, from how big a real one would look
     // (last frame's camera and ball): true size once 22 cm span BALL_MIN_PX,
-    // enlarged to reach them when they do not, never past 1.6×
+    // enlarged to reach them when they do not, never past maxScale
     {
       const focal = innerHeight / (2 * Math.tan(camera.fov * Math.PI / 360));
       const px = 0.22 * focal / Math.max(1, camera.position.distanceTo(ball.position));
-      ballScale = THREE.MathUtils.clamp(BALL_MIN_PX / px, 1, 1.6);
+      ballScale = THREE.MathUtils.clamp(BALL_MIN_PX / px, 1, maxScale);
       ball.scale.setScalar(ballScale);
       BALL_R = 0.11 * ballScale;
     }

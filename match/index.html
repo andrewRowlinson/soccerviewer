@@ -457,7 +457,7 @@ renderer.setAnimationLoop(() => {
   // picture shows, tlRate the rate the looping clips run at
   const { frame, tlRate } = ui.advance(dt);
   const RAW = ui.raw;   // raw mode: tracked data verbatim, no reconstruction position edits
-  resizeBall();   // the ball's size for this frame (ball.js)
+  resizeBall(gaze?.eyeOn ? 1.6 : undefined);   // the ball's size for this frame (ball.js); through the eyes a far ball stays small
   if (!tracking.ensure(frame)) {   // window not resident: keep last picture
     controls.update();
     clampAbovePitch();
