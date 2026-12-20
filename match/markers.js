@@ -122,3 +122,32 @@ export function makeNameSprite(pl, shirt, ink) {
   s.scale.set(1.15, 0.29, 1);
   return s;
 }
+
+// a short text over the head, redrawn when its text changes: the sighting
+// counters (gaze.js) and anything else that wants a word or two up there.
+// Same stack as the name pill: center.y places it (the caller sets it)
+export function makeTextSprite() {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 96;
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: t, transparent: true, opacity: 0.95, depthWrite: false, toneMapped: false }));
+  s.center.set(0.5, -3.0);
+  s.position.y = 1.9;
+  s.scale.set(1.05, 0.26, 1);
+  return s;
+}
+export function drawTextSprite(s, text, fg = '#ffffff', bg = 'rgba(10,14,20,0.85)') {
+  const c = s.material.map.image;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, c.width, c.height);
+  g.font = '700 54px system-ui';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  const w = Math.min(500, g.measureText(text).width + 44);
+  g.fillStyle = bg;
+  g.beginPath(); g.roundRect(256 - w / 2, 6, w, 84, 16); g.fill();
+  g.fillStyle = fg;
+  g.fillText(text, 256, 48, w - 24);
+  s.material.map.needsUpdate = true;
+}

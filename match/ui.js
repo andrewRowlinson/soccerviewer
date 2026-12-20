@@ -95,9 +95,15 @@ export function createUI({ match, roster, N, FPS, params, teamTag, dlog }) {
   // pace above every head — naming WHICH animation is acting up beats guessing
   // from the pose. Sprite canvases redraw only when their text changes.
   let clips = false;
+  // A control the pointer clicked keeps keyboard focus (a view button, a
+  // checkbox, the scrub slider), and the browser would hand it the next key:
+  // space pressed the 🚁 button again and swapped ends instead of playing.
+  // So the single keys go to the viewer unless a menu or a text field has
+  // focus, where they type; anything else is dropped from focus first.
+  const typing = el => !!el && (el.tagName === 'SELECT' || el.tagName === 'TEXTAREA'
+    || (el.tagName === 'INPUT' && !/^(checkbox|radio|range|button|submit)$/.test(el.type)));
   addEventListener('keydown', e => {
-    if (e.key.toLowerCase() === 'c' && !e.metaKey && !e.ctrlKey && !e.altKey
-        && !/INPUT|SELECT|BUTTON/.test(e.target.tagName))
+    if (e.key.toLowerCase() === 'c' && !e.metaKey && !e.ctrlKey && !e.altKey && !typing(e.target))
       clips = !clips;
   });
 
@@ -109,11 +115,11 @@ export function createUI({ match, roster, N, FPS, params, teamTag, dlog }) {
   scrub.max = N - 1;
   const togglePlay = () => { playing = !playing; playBtn.textContent = playing ? '❚❚' : '▶'; };
   playBtn.onclick = togglePlay;
-  // spacebar = play/pause, unless a control has focus (space activates it)
+  // spacebar = play/pause, unless a menu or a text field has focus
   window.addEventListener('keydown', e => {
-    if (e.code !== 'Space') return;
-    if (/INPUT|SELECT|BUTTON/.test(e.target.tagName)) return;
+    if (e.code !== 'Space' || typing(e.target)) return;
     e.preventDefault();
+    if (e.target !== document.body) e.target.blur?.();   // not the focused button's press
     togglePlay();
   });
   document.getElementById('speed').onchange = e => speed = parseFloat(e.target.value);

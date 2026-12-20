@@ -59,7 +59,7 @@ SELECT CAST(DENSE_RANK() OVER (ORDER BY frame) - 1 AS INT) AS seq,
        CAST(e.cam.y_bottom_right AS FLOAT) AS cam_bry,
        CAST(e.cam.x_bottom_left  AS FLOAT) AS cam_blx,
        CAST(e.cam.y_bottom_left  AS FLOAT) AS cam_bly,
-       'tracked' AS source, CAST(2 AS TINYINT) AS schema_version
+       'tracked' AS source, CAST(3 AS TINYINT) AS schema_version
 FROM ents e LEFT JOIN team_by_pid t ON e.player_id = t.pid;
 
 -- players ---------------------------------------------------------------
@@ -68,7 +68,8 @@ SELECT CAST(p.id AS INT) AS player_id,
        CAST(p.number AS SMALLINT) AS number,
        p.short_name AS name,
        CAST(CASE WHEN p.team_id = m.home_team.id THEN 1 ELSE 2 END AS TINYINT) AS team_id,
-       coalesce(p.player_role.name = 'Goalkeeper', FALSE) AS gk
+       coalesce(p.player_role.name = 'Goalkeeper', FALSE) AS gk,
+       p.player_role.acronym AS role          -- the lineup role, short: GK, RB, LCB, DM, AM, LW, CF…, SUB for a substitute
 FROM read_json_auto('match.json') m, UNNEST(m.players) AS u(p);
 
 -- matches (one row) ------------------------------------------------------
@@ -91,5 +92,5 @@ SELECT CAST(m.id AS INT) AS match_id,
        m.away_team_kit.number_color AS away_number,
        CAST(m.home_team_score AS TINYINT) AS home_score,
        CAST(m.away_team_score AS TINYINT) AS away_score,
-       CAST(2 AS TINYINT) AS schema_version
+       CAST(3 AS TINYINT) AS schema_version
 FROM read_json_auto('match.json') m;
