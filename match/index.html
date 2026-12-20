@@ -24,6 +24,17 @@
   button, select { font: inherit; background: #2e3540; color: #eee;
                    border: 1px solid #4a5260; border-radius: 6px; padding: 4px 12px; cursor: pointer; }
   #jump { max-width: 13em; }
+  #who { max-width: 11em; }
+  /* what a player can see (gaze.js): the eye button and the chip naming the picked player */
+  #views button#eyeBtn { filter: grayscale(1); }
+  #views button#eyeBtn.on { filter: none; outline: 2px solid #4fc3f7; }
+  #eyeChip { position: fixed; top: 48px; left: 50%; transform: translateX(-50%);
+             background: #000a; border-left: 3px solid #4fc3f7; padding: 3px 12px;
+             border-radius: 4px; font-size: 13px; opacity: 0; transition: opacity .25s;
+             pointer-events: none; white-space: nowrap; }
+  #eyeChip.on { opacity: 1; }
+  #eyeChip.guess { border-left-color: #9ab; color: #cdd; }
+  body.eye #tip { display: none !important; }
   #views { position: fixed; top: 10px; right: 12px; display: flex;
            flex-direction: column; gap: 6px; }
   #views button { width: 36px; padding: 4px 0; text-align: center; }
@@ -61,6 +72,7 @@
 <div id="hud"><span id="teams">booting DuckDB…</span><br>
   <span id="clock"></span> <span id="status"></span></div>
 <div id="chip"></div>
+<div id="eyeChip"></div>
 <div id="tip"></div>
 <div id="help"><div id="helpBox">
   <h2>How to drive this thing</h2>
@@ -75,6 +87,8 @@
   <div><b>moments</b> <span class="k">jump to goals, shots &amp; set pieces</span></div>
   <div><b>raw</b> <span class="k">tracked data verbatim — no ball leash, kicks may miss</span></div>
   <div><b>names</b> <span class="k">label every player; hovering a player names them too</span></div>
+  <div id="helpGaze" style="display:none"><b>player…</b> <span class="k">with body pose: pick a player and the pitch shades by their field of view — clear within 30° of the head's line (detail), lighter shade to the edge of vision, dark where they cannot see — while the others carry how long since this player last had them in clear sight: <b>● now</b> · <b>◐</b> at the edge of vision · <b>○</b> at the far edge · <b>—</b> not in the last 30 s · <b>?</b> no head data</span><br>
+       <span style="filter:grayscale(1)">🧍</span> <span class="k">through their eyes: sharp and in colour where they resolve detail, blurred and grey toward the edge, black beyond the field · <kbd>Esc</kbd>, 🚁 or <b>tv</b> to leave</span></div>
   <div id="helpIcons"><span style="color:#00F5D4">▼</span> <span class="k">camera saw them</span> ·
        <span style="color:#FF7043">×</span> <span class="k">extrapolated guess</span></div>
   <div><span class="k">colour swatches by the team names recolour the kits</span></div>
@@ -89,6 +103,7 @@
   <button id="fwd" class="step" tabindex="-1" title="on a frame — hold to run">›</button>
   <select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>
   <select id="jump" hidden><option value="">moments…</option></select>
+  <select id="who" hidden title="pick a player (body pose): their field of view shades the pitch, and the others carry how long since this player last had them in clear sight"><option value="">player…</option></select>
   <input id="scrub" type="range" min="0" value="0" step="1">
   <label id="rawlbl" title="tracked data verbatim — no ball leash / feet pinning">
     <input id="raw" type="checkbox"> raw</label>
@@ -103,6 +118,7 @@
   <button id="homeBtn" title="all matches — back to the landing page">⌂</button>
   <button data-view="heli" title="helicopter view, follows the ball — click again to swap ends">🚁</button>
   <button data-view="tv" title="broadcast angle">tv</button>
+  <button id="eyeBtn" hidden title="through the eyes of the picked player (body pose) — Esc, 🚁 or tv to leave">🧍</button>
   <button id="helpBtn" title="controls & what things mean">?</button>
 </div>
 <script type="module">
@@ -123,6 +139,8 @@
 //   camera.js     how the viewing camera moves
 //   animate.js    what each player's body does this frame
 //   pose.js       body pose from the data, where a pose file exists
+//   gaze.js       what a player can see, with body pose: the field on the
+//                 turf, the sightings, the view through his eyes
 
 // quiet console by default: the load-time narration — every decision the
 // reenactment makes (glued goals, ghost runs, turns, lofted balls…) — prints
@@ -220,6 +238,11 @@ if (!(match.schema_version >= 2) || !match.home_number)
   console.warn('[kits] this match was converted before the parser carried'
     + " number_color — team colours are being guessed. Re-drop the match's"
     + ' three files (or re-open it from the opendata list) to fix.');
+// ...and before it carried the lineup role (schema 3, a `role` column in
+// players.parquet): the player menu (gaze.js) then names players without one
+if (roster.length && !('role' in roster[0]))
+  console.warn('[roster] this match was converted before the parser carried player roles,'
+    + " so the player menu shows none. Re-drop the match's three files to fix.");
 
 // ---------- 2. the text and controls over the picture (ui.js) ----------
 // The team pills paint now, from the feed's colours, so the HUD never shows
@@ -259,6 +282,7 @@ const tracking = createTracking({ conn, N, NSLOTS, slotByPid, FPS,
 const { scene, camera, renderer, governor, controls, sky } =
   createScene({ dpr: PARAMS.get('dpr'), pitch });
 const hooks = [];   // per-frame extensions, called after the ball logic, before the render
+let gaze = null;    // what a player can see (gaze.js), once a pose file is open
 window.__viewer = { scene, camera, controls, renderer, throwsBySlot, slotByPid,
                     actionsBySlot, possessionSpans, ghostBySlot, hooks };
 // animation-state probe: __viewer.probe(playerId) — what is this rig doing
@@ -366,6 +390,15 @@ window.__viewer.players = players;
       poseBox.onchange = () => driver.setDots(poseBox.checked);
       poseLbl.style.display = '';
       if (helpIcons) helpIcons.innerHTML = poseLegend;
+      // what a player can see (gaze.js): the player menu in the bar, the
+      // field on the turf, the sightings and the eye view, with body pose only
+      return import('./gaze.js').then(g => {
+        gaze = g.createGaze({ scene, camera, renderer, controls, players, match, pitch, ui, tracking,
+                              slotByPid, FPS, NSLOTS, driver, ball, teamTag, params: PARAMS });
+        window.__viewer.gaze = gaze;
+        const hg = document.getElementById('helpGaze');
+        if (hg) hg.style.display = '';
+      });
     })
     .catch(e => console.error('[pose]', e));
   if (PARAMS.has('pose')) start(PARAMS.get('pose'));
@@ -417,8 +450,8 @@ trace('window 0 ready: ' + win0.start + '..' + win0.end);
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);  // hidden-tab gaps must not teleport time
   sky.update(dt);
-  governor.tick(dt);
-  applyPan(dt);
+  if (!gaze?.eyeOn) governor.tick(dt);   // (the eye view's frames are its own affair: it steps its faces down itself)
+  if (!gaze?.eyeOn) applyPan(dt);   // (through a player's eyes the camera is his)
   tickSnap(dt);
   // the playhead moves first (ui.js): frame is the timeline position this
   // picture shows, tlRate the rate the looping clips run at
@@ -428,7 +461,7 @@ renderer.setAnimationLoop(() => {
   if (!tracking.ensure(frame)) {   // window not resident: keep last picture
     controls.update();
     clampAbovePitch();
-    renderer.render(scene, camera);
+    if (!(gaze && gaze.render())) renderer.render(scene, camera);
     return;
   }
   const win = tracking.win;
@@ -498,11 +531,15 @@ renderer.setAnimationLoop(() => {
   // camera at what it was framing; scroll the plan so the ball stays in view
   tickFollow(dt, sought, win, i0, i1, k, leashSlot);
 
+  // what the picked player can see (gaze.js): the field on the turf and
+  // the sightings over the others' heads, or the eye point of the eye view
+  gaze?.tick(ctx);
+
   for (const h of hooks) h(hookCtx);
 
   controls.update();
   clampAbovePitch();
-  renderer.render(scene, camera);
+  if (!(gaze && gaze.render())) renderer.render(scene, camera);   // the eye view draws its own picture
 });
 
 </script>

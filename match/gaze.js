@@ -1,0 +1,734 @@
+// What a player can see, read off the body-pose data. The nose and the ears
+// give the head's direction; a human visual field hung on it says what he
+// has in clear sight, what he has only at the edge of his vision, and what
+// he cannot see at all. Two pictures of it, once a player is picked in the
+// bar's menu (offered when the match has body pose):
+//
+// - From above (any camera): the field painted on the turf — clear in the
+//   cone he can resolve, shaded more the further out, dark where he cannot
+//   see; the broadcast footprint's shade stands down meanwhile — his gaze
+//   line, and over every other player how long since this one last had him
+//   in clear sight, with a glyph for where he stands in the field right now.
+// - Through his eyes (the 🧍 button): the scene rendered all round the eye
+//   point into a cube map, then laid out as the visual field itself — 200°
+//   across, 60° up, 75° down, stereographic so a ball stays round — sharp
+//   over the middle, a little soft toward the edge of vision, in colour to
+//   the limit, black beyond it. A perspective camera cannot draw a
+//   field this wide: past 90° from its axis there is no picture plane.
+//
+// The model (README "Through a player's eyes" gives the sources):
+//   gaze axis   the head's straight-ahead: the natural pose's forward
+//               carried by the head's rotation, which is the nose-to-ear
+//               line turned up ~10° onto the level of the eyes. Where the
+//               eyes point within the head is not in the data; in natural
+//               behaviour they stay inside the head's eye-only range, about
+//               ±15–20°, beyond which the head turns (Stahl 1999, 2001).
+//   SEEN 30°    within this of the axis a player can be fixated without a
+//               head turn, or lies in the parafovea of such a fixation:
+//               identity, number and detail are available. "Clear sight".
+//   PERI 60°    out to here shape, motion and, over a kit-sized patch,
+//               colour are perceived but no detail: letter acuity falls as
+//               1 + E/E2 with E2 ≈ 1° (Strasburger, Rentschler & Jüttner
+//               2011), so a number is gone by 10°; colour holds to ~50° for
+//               large stimuli, red–green fading first (Hansen, Pracejus &
+//               Gegenfurtner 2009).
+//   the field   ~100° to either side, 60° up (the brow), 75° down (the
+//               cheek), drawn as the oval through those limits; at its far
+//               edge only motion registers, beyond it nothing.
+//   occlusion   a nearer player on the line of sight hides the target: a
+//               clear sight is downgraded to the edge of vision.
+//   no pose     when the picked player's joints are missing for more than
+//               HOLD the gaze is unknown: the field goes dark all over (as
+//               the footprint does with no camera solve), the eye view dims
+//               and greys, the counters carry a "?"; the body's facing
+//               stands in for the direction so the picture does not freeze.
+//   history     the counters count tracked match time since the last clear
+//               sight. A seek or a cut throws them away and reads the last
+//               LOOK_S back from the data (the tracking table and the pose
+//               cache), stopping at a cut: what a player saw while the
+//               broadcast was away is not known.
+import * as THREE from 'three';
+import { basis, JOINTS } from './pose.js';
+import { POSE_PER_TRACKING } from './pose-store.js';
+import { makeTextSprite, drawTextSprite } from './markers.js';
+
+export const SEEN_DEG = 30, PERI_DEG = 60, TEMP_DEG = 100, UP_DEG = 60, DOWN_DEG = 75;
+const HOLD = 0.5;            // s, the last head direction is kept this long after the joints drop out
+const LOOK_S = 30;           // s, how far back the sightings are read on a seek
+const TARGET_H = 1.2;        // m, where a player is looked at: his chest
+const OCCLUDE_R = 0.35;      // m, a player's half-width on a line of sight
+const EYE_K = 2;             // the eye view's projection, r = K tan(θ/K): 2 is stereographic, large K equidistant
+const EYE_FOV = 105;         // deg, the perspective fov that matches the picture's scale at its centre (for the ball's size)
+const JI = Object.fromEntries(JOINTS.map((n, i) => [n, i]));
+const DEG = 180 / Math.PI;
+
+// the field's edge, in degrees from the gaze axis, in direction phi around
+// it (0 = the player's right, +90° = up): the oval through the four limits
+export function fieldLimit(phi) {
+  const sn = Math.sin(phi);
+  const c = Math.cos(phi) / TEMP_DEG, s = sn / (sn >= 0 ? UP_DEG : DOWN_DEG);
+  return 1 / Math.hypot(c, s);
+}
+
+// ---- the head frame -------------------------------------------------------------------------
+// headFrame(L, out): the gaze axis (fwd), the head's up and left, and the
+// eye point, from a landmark set as pose.js lays them on the body (nose,
+// lEar, rEar; lEye and rEye when given). The ears give the head's lateral
+// axis and the nose its pitch and yaw. Which way is level is the question:
+// the keypoints' ear is not the ear canal, so the anatomy of the Frankfort
+// plane cannot be read straight off them. In this data the ear-to-nose
+// line and the ear-to-eye line are 15° apart with almost no spread (14.1°
+// to 15.5° over 46 000 heads), the eyes 2 cm below the ears at the median,
+// so the ear-to-eye line is taken as level: a level head has its nose line
+// NOSE_DOWN below the gaze. Across a match that puts the median head 11°
+// below level, as players watching the ball and the ground ahead should be;
+// the true figure may differ by ~5°. The reference head (ears along x, the
+// nose pitched NOSE_DOWN below +z) and the rotation taking it onto this one
+// carry +z, the level gaze, along. null when a landmark is missing.
+const NOSE_DOWN = 15;                                            // deg
+const refNose = new THREE.Vector3(0, -Math.sin(NOSE_DOWN / DEG), Math.cos(NOSE_DOWN / DEG));
+const refLat = new THREE.Vector3(1, 0, 0);
+const refHeadT = basis(new THREE.Vector3().crossVectors(refNose, refLat), refLat).transpose();
+const EYE_FWD = 0.09;                                            // m, the eyes ahead of the ears, when the eyes are missing
+const tA = new THREE.Vector3(), tB = new THREE.Vector3(), tC = new THREE.Vector3(), tM = new THREE.Matrix4();
+export const newFrame = () => ({ eye: new THREE.Vector3(), fwd: new THREE.Vector3(0, 0, 1),
+                                 up: new THREE.Vector3(0, 1, 0), left: new THREE.Vector3(1, 0, 0) });
+export function headFrame(L, out = newFrame()) {
+  const { nose, lEar, rEar, lEye, rEye } = L;
+  if (!nose || !lEar || !rEar || isNaN(nose.x + lEar.x + rEar.x)) return null;
+  tC.addVectors(lEar, rEar).multiplyScalar(0.5);                 // between the ears
+  tA.subVectors(nose, tC);                                         // the nose line
+  tB.subVectors(lEar, rEar);                                       // to the left
+  const up = new THREE.Vector3().crossVectors(tA, tB);
+  if (up.lengthSq() < 1e-8 || tB.lengthSq() < 1e-8) return null;
+  tM.copy(basis(up, tB)).multiply(refHeadT);                      // R = F_head · F_refᵀ
+  const e = tM.elements;
+  out.left.set(e[0], e[1], e[2]);                                  // R·x̂: the player's left
+  out.up.set(e[4], e[5], e[6]);                                    // R·ŷ
+  out.fwd.set(e[8], e[9], e[10]);                                  // R·ẑ: the level gaze
+  if (lEye && rEye && !isNaN(lEye.x + rEye.x)) out.eye.addVectors(lEye, rEye).multiplyScalar(0.5);
+  else out.eye.copy(tC).addScaledVector(out.fwd, EYE_FWD);
+  return out;
+}
+
+// where a point lies in the field of a head frame: theta, degrees off the
+// gaze axis, and the zone: 3 clear sight, 2 the edge of vision, 1 the far
+// edge, 0 outside the field
+export function zoneOf(fr, target) {
+  tA.subVectors(target, fr.eye);
+  const n = tA.length() || 1;
+  const z = tA.dot(fr.fwd) / n, x = -tA.dot(fr.left) / n, y = tA.dot(fr.up) / n;
+  const theta = Math.acos(THREE.MathUtils.clamp(z, -1, 1)) * DEG;
+  const lim = fieldLimit(Math.atan2(y, x));
+  return { theta, zone: theta > lim ? 0 : theta > PERI_DEG ? 1 : theta > SEEN_DEG ? 2 : 3 };
+}
+// is the line of sight from eye to target blocked, in plan, by one of the
+// others ({x, z}) standing nearer? The target itself and the looker are in
+// `others` or not, as the caller likes: neither is nearer than the target
+export function occluded(eye, target, others) {
+  const tx = target.x - eye.x, tz = target.z - eye.z;
+  const dt = Math.hypot(tx, tz) || 1e-6;
+  for (const o of others) {
+    const ox = o.x - eye.x, oz = o.z - eye.z;
+    const d = Math.hypot(ox, oz);
+    if (d < 0.5 || d > dt - 0.3) continue;
+    const cosA = (ox * tx + oz * tz) / (d * dt);
+    if (cosA <= 0) continue;
+    if (Math.acos(Math.min(1, cosA)) < Math.atan(OCCLUDE_R / d)) return true;
+  }
+  return false;
+}
+
+// ---- the field on the turf -------------------------------------------------------------------
+// A plane over the pitch, shaded per pixel by where a player standing there
+// (his chest, TARGET_H up) would lie in the picked player's field: clear in
+// the SEEN cone, a little shade to PERI, more to the field's edge, the
+// footprint's dark beyond it; a thin white ring on the cone's edge. With the
+// gaze unknown the whole plane takes the dark, as the footprint does with no
+// camera solve.
+const FIELD_VERT = /* glsl */`
+  varying vec2 vXZ;
+  void main() {
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vXZ = wp.xz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }`;
+const FIELD_FRAG = /* glsl */`
+  uniform vec3 uEye, uFwd, uUp, uLeft;
+  uniform float uKnown, uDim, uTargetH, uSeen, uPeri, uTemp, uUpDeg, uDownDeg;
+  varying vec2 vXZ;
+  float fieldLimit(float phi) {
+    float sn = sin(phi);
+    float c = cos(phi) / uTemp, s = sn / (sn >= 0.0 ? uUpDeg : uDownDeg);
+    return inversesqrt(c * c + s * s);
+  }
+  float ss(float c, float t) { return smoothstep(c - 2.0, c + 2.0, t); }
+  void main() {
+    vec3 d = normalize(vec3(vXZ.x, uTargetH, vXZ.y) - uEye);
+    float th = degrees(acos(clamp(dot(d, uFwd), -1.0, 1.0)));
+    float lim = fieldLimit(atan(dot(d, uUp), -dot(d, uLeft)));
+    // clear 0 -> the edge of vision .12 -> the far edge .25 -> outside .45
+    float a = 0.12 * ss(uSeen, th) + 0.13 * ss(uPeri, th) + 0.20 * ss(lim, th);
+    float ring = (1.0 - smoothstep(0.0, 0.35, abs(th - uSeen))) * uKnown;
+    gl_FragColor = vec4(vec3(ring), mix(mix(uDim, a, uKnown), 0.35, ring));
+  }`;
+
+// ---- through his eyes --------------------------------------------------------------------------
+// A full-screen pass over the cube map rendered from the eye point, the
+// cube camera turned to the head so that its +z is the gaze, +y the head's
+// up and +x the player's left. Each pixel is a direction (the projection
+// r = K tan(θ/K) from the gaze axis, fitted so the field's oval fills the
+// screen), sharp over the inner third of the field and a little soft toward
+// its edge, in full colour out to the limit of the field, black beyond it.
+// The retina resolves far less than this off the axis (acuity falls as
+// 1 + E/E2, E2 near 1°) and sees little colour past 50°, but a viewer's own
+// eye roams the screen, and a picture blurred and greyed as the retina
+// resolves read as a bad lens rather than as vision (a referee's head
+// camera, sharp and coloured to its corners, looks more like looking); the
+// shape of the field alone says where their vision ends. Tone
+// mapping and the output colour space are the renderer's own chunks, since
+// the cube holds linear light. A faint ring marks the SEEN cone, the cone
+// the counters measure; a guessed direction (no pose) dims and greys the
+// whole picture.
+const EYE_VERT = /* glsl */`
+  varying vec2 vNdc;
+  void main() { vNdc = position.xy; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+const EYE_FRAG = /* glsl */`
+  uniform samplerCube tCube;
+  uniform vec2 uScale;
+  uniform float uCy, uK, uKnown, uTexel, uSeen, uPeri, uTemp, uUp, uDown;
+  varying vec2 vNdc;
+  float fieldLimit(float phi) {
+    float sn = sin(phi);
+    float c = cos(phi) / uTemp, s = sn / (sn >= 0.0 ? uUp : uDown);
+    return inversesqrt(c * c + s * s);
+  }
+  void main() {
+    vec2 p = vec2(vNdc.x * uScale.x, vNdc.y * uScale.y + uCy);
+    float r = length(p);
+    float th = uK * atan(r / uK);
+    float thDeg = degrees(th);
+    float lim = fieldLimit(atan(p.y, p.x));
+    float f = thDeg / lim;                                // 0 on the gaze axis, 1 at the field's edge
+    if (f > 1.02) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
+    vec2 u = r > 1e-6 ? p / r : vec2(0.0, 1.0);
+    float sn = sin(th);
+    vec3 d = vec3(-u.x * sn, u.y * sn, cos(th));          // cube-local: +x the player's left, +y up, +z the gaze
+    // The hardware picks the mip level from how fast d changes across the
+    // screen (the middle of the picture shows the cube map a little smaller
+    // than it is, the edge larger), so the sample never aliases into a
+    // sparkle as the head moves; the softening toward the edge is a bias on
+    // top: sharp over the inner third, up to 0.6° a texel at the limit.
+    float soft = 0.6 * smoothstep(0.3, 1.0, f);
+    float bias = clamp(log2(max(soft, 1e-4) / uTexel), 0.0, 7.0);
+    vec3 col = textureCube(tCube, d, bias).rgb;           // (three maps it onto texture(); the third argument is the lod bias)
+    float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col *= 1.0 - smoothstep(0.985, 1.0, f);               // the limit of the field: a degree of edge, black beyond
+    col = mix(mix(vec3(lum), col, 0.3) * 0.35, col, uKnown);
+    gl_FragColor = vec4(col, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+    float ring = (1.0 - smoothstep(0.0, 0.6, abs(thDeg - uSeen))) * uKnown;
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(1.0), ring * 0.12);
+  }`;
+
+// createGaze(deps) -> { select, tick, render, enterEye, exitEye, slot, eyeOn }
+//   tick(ctx) once a frame after the ball is placed and the camera has
+//   followed; render() draws the eye view and says whether it did, else the
+//   loop draws the scene as usual
+export function createGaze({ scene, camera, renderer, controls, players, match, pitch, ui, tracking,
+                             slotByPid, FPS, NSLOTS, driver, ball, teamTag, params }) {
+  const { toWorld, HALF_W } = pitch;
+  const pidOfSlot = new Map([...slotByPid].map(([pid, s]) => [s, pid]));
+  let slot = 0;                                            // the picked player, 0 = none
+  const sel = () => (slot ? players[slot - 1] : null);
+  // the lineup role as the feed abbreviates it (GK, RB, LCB, DM, AM, LW,
+  // CF…), a substitute's shown as "sub"; matches converted before the
+  // parser carried it have none
+  const roleOf = q => (q.role == null ? '' : q.role === 'SUB' ? 'sub' : q.role);
+  const label = q => `${q.number != null ? q.number + '  ' : ''}${q.name ?? ''}${roleOf(q) ? ' \u00b7 ' + roleOf(q) : ''}`;
+
+  // ---- the menu in the bar: every player by team, those off the pitch greyed ----
+  const who = document.getElementById('who');
+  const optBySlot = new Map();
+  for (const team of [1, 2]) {
+    const og = document.createElement('optgroup');
+    og.label = teamTag(team === 1 ? match.home_name : match.away_name);
+    for (const q of players) {
+      if (Number(q.teamId) !== team) continue;
+      const o = document.createElement('option');
+      o.value = String(q.slot); o.textContent = label(q);
+      optBySlot.set(q.slot, o); og.appendChild(o);
+    }
+    if (og.children.length) who.appendChild(og);
+  }
+  who.hidden = false;
+  who.onchange = () => { select(parseInt(who.value) || 0); who.blur(); };
+  let menuAt = 0;
+  function refreshMenu(now) {
+    if (now - menuAt < 500) return;
+    // a rewritten option makes the browser rebuild the open list and lose
+    // the place in it, so nothing is touched while the menu has focus (open,
+    // or just used: a choice hands the focus back), and nothing unchanged
+    if (document.activeElement === who) return;
+    menuAt = now;
+    for (const [s, o] of optBySlot) {
+      const off = !players[s - 1].rig.visible;              // on the pitch now
+      if (o.disabled !== off) o.disabled = off;
+      const t = label(players[s - 1]) + (driver.posedNow.has(s) ? '  \u25cf' : '');   // ● = body pose right now
+      if (o.textContent !== t) o.textContent = t;
+    }
+  }
+
+  // ---- the eye button, the camera switch, the chip ----
+  const eyeBtn = document.getElementById('eyeBtn');
+  eyeBtn.hidden = false;
+  eyeBtn.onclick = () => { eyeBtn.blur(); if (eyeOn) exitEye(); else enterEye(); };
+  // 🚁 and tv take the camera back; so does Escape
+  document.querySelectorAll('#views button[data-view]').forEach(b => b.addEventListener('click', () => exitEye()));
+  addEventListener('keydown', e => { if (e.key === 'Escape') exitEye(); });
+  const camBox = document.getElementById('cam'), camLbl = document.getElementById('camlbl');
+  const camTitle = camLbl.title;
+  const chipEl = document.getElementById('eyeChip');
+
+  function select(s) {
+    if (s === slot) return;
+    const was = sel();
+    slot = s;
+    who.value = s ? String(s) : '';
+    resetSight();
+    heldOk = false; frSnap = true;
+    if (eyeOn) {
+      hideBody(was, false);
+      if (s) { hideBody(sel(), true); eyeInit = false; } else exitEye();
+    }
+    if (s) {
+      // the footprint's shade and the field's would fight on the turf
+      if (camBox.checked) { camBox.checked = false; camBox.onchange(); }
+      camBox.disabled = true;
+      camLbl.title = 'the broadcast footprint stands down while a player is picked';
+    } else {
+      camBox.disabled = false; camLbl.title = camTitle;
+      chipEl.classList.remove('on');
+      fieldMesh.visible = ring.visible = line.visible = false;
+      for (const q of players) if (q.seenSprite) q.seenSprite.visible = false;
+    }
+  }
+
+  // ---- the sightings: the timeline frame each slot was last in clear sight ----
+  const last = new Float64Array(NSLOTS).fill(-Infinity);
+  let lbGen = 0, lbPending = false, needLook = false;
+  function resetSight() { last.fill(-Infinity); lbGen++; lbPending = false; needLook = true; }
+
+  // the history, read back from the tables on a seek: the tracked positions
+  // of the last LOOK_S and the picked player's poses over them, walked
+  // backwards from the playhead to the first cut, each slot's most recent
+  // clear sight kept. Merged under what the frames since have found.
+  async function lookback(s, f0) {
+    const gen = ++lbGen;
+    lbPending = true;
+    try {
+      const a = Math.max(0, f0 - LOOK_S * FPS), b = f0;
+      const tbl = await tracking.query(
+        `SELECT seq, frame_id, player_id, x, y FROM 'frames.parquet'
+         WHERE seq BETWEEN ${a} AND ${b} AND player_id <> 0 ORDER BY seq`);
+      if (gen !== lbGen || s !== slot) return;
+      const seqC = tbl.getChild('seq').toArray(), fidC = tbl.getChild('frame_id').toArray(),
+            pidC = tbl.getChild('player_id').toArray(), xC = tbl.getChild('x').toArray(), yC = tbl.getChild('y').toArray();
+      const nf = b - a + 1;
+      const pos = new Float32Array(nf * NSLOTS * 2).fill(NaN), fids = new Int32Array(nf).fill(-1);
+      let fidMin = Infinity, fidMax = -Infinity;
+      for (let i = 0; i < seqC.length; i++) {
+        const rel = Number(seqC[i]) - a, sl = slotByPid.get(Number(pidC[i]));
+        if (sl === undefined || rel < 0 || rel >= nf) continue;
+        const fid = Number(fidC[i]);
+        fids[rel] = fid; fidMin = Math.min(fidMin, fid); fidMax = Math.max(fidMax, fid);
+        const o = (rel * NSLOTS + sl) * 2;
+        pos[o] = Number(xC[i]); pos[o + 1] = Number(yC[i]);
+      }
+      if (!(fidMax >= fidMin)) return;
+      const pw = await driver.src.window(Math.floor(fidMin * POSE_PER_TRACKING) - 1, Math.ceil(fidMax * POSE_PER_TRACKING) + 1);
+      if (gen !== lbGen || s !== slot) return;
+      const pid = pidOfSlot.get(s);
+      const found = new Float64Array(NSLOTS).fill(-Infinity);
+      const L = {};
+      for (const k of ['nose', 'lEar', 'rEar', 'lEye', 'rEye', 'midHip']) L[k] = new THREE.Vector3();
+      const frL = newFrame(), others = [], tgt = new THREE.Vector3();
+      for (let i = nf - 1; i >= 0; i--) {
+        const fid = fids[i];
+        if (fid < 0) continue;
+        if (i < nf - 1 && fids[i + 1] >= 0 && fids[i + 1] - fid > 15) break;    // a cut: before it is another time
+        const p = fid * POSE_PER_TRACKING;
+        const j = pw.get(Math.round(p))?.get(pid) ?? pw.get(Math.floor(p))?.get(pid) ?? pw.get(Math.ceil(p))?.get(pid);
+        if (!j) continue;
+        for (const k in L) L[k].set(j[JI[k] * 3], j[JI[k] * 3 + 1], j[JI[k] * 3 + 2]);
+        if (!headFrame(L, frL)) continue;
+        const o = (i * NSLOTS + s) * 2;
+        if (isNaN(pos[o])) continue;
+        // the eye over the tracked position, as the viewer stands the body
+        const w = toWorld(pos[o], pos[o + 1]);
+        if (!isNaN(L.midHip.x)) { frL.eye.x += w.x - L.midHip.x; frL.eye.z += w.z - L.midHip.z; }
+        others.length = 0;
+        for (let q = 1; q < NSLOTS; q++) {
+          const oq = (i * NSLOTS + q) * 2;
+          if (isNaN(pos[oq])) continue;
+          const ww = toWorld(pos[oq], pos[oq + 1]);
+          others.push({ x: ww.x, z: ww.z, slot: q });
+        }
+        for (const ot of others) {
+          if (ot.slot === s || found[ot.slot] > -Infinity) continue;
+          tgt.set(ot.x, TARGET_H, ot.z);
+          if (zoneOf(frL, tgt).zone === 3 && !occluded(frL.eye, ot, others)) found[ot.slot] = a + i;
+        }
+      }
+      for (let q = 1; q < NSLOTS; q++) if (found[q] > last[q]) last[q] = found[q];
+    } catch (e) {
+      console.warn('[gaze] reading the sightings back', e);
+    } finally {
+      if (gen === lbGen) lbPending = false;
+    }
+  }
+
+  // ---- the head frame in use: the data's, held HOLD after it stops, else the body's facing ----
+  // raw is this picture's frame as found; fr, the one everything reads, eases
+  // after it (the joints jitter at 25 Hz, and the eyes' own reflex holds the
+  // seen world steady through small head movements), and snaps on a seek.
+  const raw = newFrame(), fr = newFrame();
+  const frM = new THREE.Matrix4(), frQ = new THREE.Quaternion(), frQT = new THREE.Quaternion();
+  const FR_TAU = 0.1, EYE_TAU = 0.08;
+  let frSnap = true;
+  function easeFrame(dt, snap) {
+    frM.makeBasis(raw.left, raw.up, raw.fwd);
+    frQT.setFromRotationMatrix(frM);
+    // a seek lands the body some frames before its head (the tracking
+    // window and the joints arrive on their own time), so the eye would
+    // ease across the pitch after the cut: any jump of metres is a cut
+    if (snap || fr.eye.distanceToSquared(raw.eye) > 4) { frQ.copy(frQT); fr.eye.copy(raw.eye); }
+    else { frQ.slerp(frQT, 1 - Math.exp(-dt / FR_TAU)); fr.eye.lerp(raw.eye, 1 - Math.exp(-dt / EYE_TAU)); }
+    fr.left.set(1, 0, 0).applyQuaternion(frQ);
+    fr.up.set(0, 1, 0).applyQuaternion(frQ);
+    fr.fwd.set(0, 0, 1).applyQuaternion(frQ);
+  }
+  // When the joints stop, the head is not turned to wherever the body faces
+  // (a jump of tens of degrees, a swing of the whole cone): the last head pose
+  // is kept on the body, turning as the body turns, while the field dims.
+  // With no head pose since the pick, the body's facing stands in, level.
+  const Y_AXIS = new THREE.Vector3(0, 1, 0);
+  const bodyQ = new THREE.Quaternion(), heldQ = new THREE.Quaternion(), heldOff = new THREE.Vector3();
+  let heldOk = false;
+  function holdFrame(pl) {                                 // from a live raw frame
+    bodyQ.setFromAxisAngle(Y_AXIS, pl.yaw);
+    frM.makeBasis(raw.left, raw.up, raw.fwd);
+    heldQ.setFromRotationMatrix(frM).premultiply(bodyQ.clone().invert());
+    heldOff.copy(raw.eye).sub(pl.rig.position).applyQuaternion(bodyQ.clone().invert());
+    heldOk = true;
+  }
+  let known = 0, lastDataT = -Infinity, clock = 0;
+  function standIn(pl) {
+    const s = Math.sin(pl.yaw), c = Math.cos(pl.yaw);
+    if (heldOk) {
+      bodyQ.setFromAxisAngle(Y_AXIS, pl.yaw);
+      frQT.copy(bodyQ).multiply(heldQ);
+      raw.left.set(1, 0, 0).applyQuaternion(frQT);
+      raw.up.set(0, 1, 0).applyQuaternion(frQT);
+      raw.fwd.set(0, 0, 1).applyQuaternion(frQT);
+      raw.eye.copy(heldOff).applyQuaternion(bodyQ).add(pl.rig.position);
+      return;
+    }
+    raw.fwd.set(s, 0, c); raw.up.set(0, 1, 0); raw.left.crossVectors(raw.up, raw.fwd);
+    if (pl.bones.head) { pl.bones.head.getWorldPosition(raw.eye); raw.eye.addScaledVector(raw.fwd, 0.09); raw.eye.y += 0.04; }
+    else raw.eye.set(pl.rig.position.x, 1.7, pl.rig.position.z);
+  }
+
+  // ---- the field on the turf, the gaze line and the ring under the picked player ----
+  const fieldGeo = new THREE.PlaneGeometry(120 * 1.02, (2 * HALF_W + 12) * 1.02);
+  fieldGeo.rotateX(-Math.PI / 2);
+  const fieldMat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false,
+    // a decal 2 cm over the turf, which from a hover 200 m up is about one
+    // depth step: the test is biased the decal's way so the turf never wins
+    // it on scattered pixels, however far the view is zoomed out
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+    uniforms: {
+      uEye: { value: fr.eye }, uFwd: { value: fr.fwd }, uUp: { value: fr.up }, uLeft: { value: fr.left },
+      uKnown: { value: 0 }, uDim: { value: 0.45 }, uTargetH: { value: TARGET_H },
+      uSeen: { value: SEEN_DEG }, uPeri: { value: PERI_DEG }, uTemp: { value: TEMP_DEG },
+      uUpDeg: { value: UP_DEG }, uDownDeg: { value: DOWN_DEG } },
+    vertexShader: FIELD_VERT, fragmentShader: FIELD_FRAG });
+  const fieldMesh = new THREE.Mesh(fieldGeo, fieldMat);
+  fieldMesh.position.y = 0.021;
+  fieldMesh.frustumCulled = false; fieldMesh.visible = false;
+  fieldMesh.renderOrder = -1;                            // under the rings, lines and pills, whatever the distances
+  scene.add(fieldMesh);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.75, 0.9, 40),
+    new THREE.MeshBasicMaterial({ color: 0x4fc3f7, transparent: true, opacity: 0.75, toneMapped: false,
+                                  side: THREE.DoubleSide, depthWrite: false }));
+  ring.rotation.x = -Math.PI / 2; ring.position.y = 0.03; ring.visible = false;
+  scene.add(ring);
+  const lineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+  const line = new THREE.Line(lineGeo,
+    new THREE.LineBasicMaterial({ color: 0x4fc3f7, transparent: true, opacity: 0.9, toneMapped: false }));
+  line.frustumCulled = false; line.visible = false;
+  scene.add(line);
+
+  // ---- the counters over the others' heads ----
+  function updateLabels(pl, frame, zones, fresh) {
+    // the pill grows with distance so it reads from any height; it sits over
+    // the icons, or over the name pill and the clip label when they are shown
+    const gap = !ui.names ? 0.95 : !ui.clips ? 1.3 : 1.55;      // m above the anchor, on screen
+    for (const q of players) {
+      if (q === pl || !q.rig.visible || eyeOn) { if (q.seenSprite) q.seenSprite.visible = false; continue; }
+      if (!q.seenSprite) { q.seenSprite = makeTextSprite(); q.rig.add(q.seenSprite); }
+      const sp = q.seenSprite, z = zones[q.slot], age = (frame - last[q.slot]) / FPS;
+      let t, fg;
+      if (!isFinite(age)) { t = lbPending ? '\u2026' : '\u2014'; fg = '#9ab'; }
+      else { t = (age < 10 ? age.toFixed(1) : String(Math.round(age))) + ' s'; fg = age < 3 ? '#ffffff' : age < 8 ? '#FFD54F' : '#FF7043'; }
+      let text;
+      if (!fresh) { text = '? ' + t; fg = '#9ab'; }                       // the gaze is a guess
+      else if (z === 3) { text = '\u25cf now'; fg = '#00E676'; }
+      else text = (z === 2 ? '\u25d0 ' : z === 1 ? '\u25cb ' : '') + t;   // ◐ the edge of vision, ○ the far edge
+      if (sp.userData.text !== text || sp.userData.fg !== fg) {
+        sp.userData.text = text; sp.userData.fg = fg;
+        drawTextSprite(sp, text, fg);
+      }
+      const ns = Math.max(1, camera.position.distanceTo(q.rig.position) / 14);
+      sp.scale.set(1.05 * ns, 0.26 * ns, 1);
+      sp.center.y = -gap / (0.26 * ns);
+      sp.visible = true;
+    }
+  }
+  function chip(pl, fresh) {
+    const name = `${pl.number != null ? '#' + pl.number + ' ' : ''}${pl.name ?? ''}${roleOf(pl) ? ' \u00b7 ' + roleOf(pl) : ''}`;
+    const state = !pl.rig.visible ? 'off the pitch'
+                : fresh ? (eyeOn ? 'through their eyes' : 'what they can see')
+                : 'no body pose \u2014 facing is the viewer\u2019s guess';
+    const t = `\ud83d\udc41 ${name} \u00b7 ${state}`;
+    if (chipEl.textContent !== t) chipEl.textContent = t;
+    chipEl.classList.add('on');
+    chipEl.classList.toggle('guess', !fresh);
+  }
+
+  // ---- the eye view ----
+  let eyeOn = false, eyeInit = false, saved = null, hiddenPl = null;
+  let size = Math.min(2048, Math.max(256, parseInt(params?.get('eyesize')) || 1024));
+  const eyeMat = new THREE.ShaderMaterial({
+    depthTest: false, depthWrite: false,
+    uniforms: {
+      tCube: { value: null }, uScale: { value: new THREE.Vector2(1, 1) }, uCy: { value: 0 }, uK: { value: EYE_K },
+      uKnown: { value: 1 }, uTexel: { value: 90 / 1024 }, uSeen: { value: SEEN_DEG }, uPeri: { value: PERI_DEG },
+      uTemp: { value: TEMP_DEG }, uUp: { value: UP_DEG }, uDown: { value: DOWN_DEG } },
+    vertexShader: EYE_VERT, fragmentShader: EYE_FRAG });
+  const quadScene = new THREE.Scene(), quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), eyeMat);
+  quad.frustumCulled = false;
+  quadScene.add(quad);
+  let rt = null, cube = null;
+  // the cube map: linear light at half float (tone mapping comes in the
+  // composite), mipmapped for the blur
+  function makeTarget(n) {
+    rt?.dispose();
+    rt = new THREE.WebGLCubeRenderTarget(n, { type: THREE.HalfFloatType, generateMipmaps: true,
+      minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
+    if (!cube) cube = new THREE.CubeCamera(0.12, 3000, rt); else cube.renderTarget = rt;
+    eyeMat.uniforms.tCube.value = rt.texture;
+    eyeMat.uniforms.uTexel.value = 90 / n;
+    size = n;
+  }
+  makeTarget(size);
+  // the projection fitted to the screen: the field's oval (TEMP either
+  // side, UP and DOWN) fills the width or the height, the gaze axis a
+  // little above the middle since the field reaches further down than up
+  const rOf = deg => EYE_K * Math.tan(deg / DEG / EYE_K);
+  function fitProjection() {
+    const rT = rOf(TEMP_DEG), rU = rOf(UP_DEG), rD = rOf(DOWN_DEG);
+    const aspect = innerWidth / Math.max(1, innerHeight), halfH = (rU + rD) / 2;
+    let sx, sy;
+    if (aspect >= rT / halfH) { sy = halfH; sx = halfH * aspect; } else { sx = rT; sy = rT / aspect; }
+    eyeMat.uniforms.uScale.value.set(sx * 1.01, sy * 1.01);
+    eyeMat.uniforms.uCy.value = (rU - rD) / 2;
+  }
+  // nobody picked: the man nearest the ball with body pose, else nearest
+  function pickDefault() {
+    let best = 0, bd = Infinity;
+    for (const q of players) {
+      if (!q.rig.visible) continue;
+      const d = q.rig.position.distanceToSquared(ball.position) + (driver.posedNow.has(q.slot) ? 0 : 1e6);
+      if (d < bd) { bd = d; best = q.slot; }
+    }
+    return best;
+  }
+  // the picked player's own body is not drawn while looking out of it (it
+  // still casts its shadow: the materials stop writing colour and depth)
+  function hideBody(pl, hide) {
+    if (!pl) return;
+    for (const m of pl.mats) { m.colorWrite = !hide; m.depthWrite = !hide; }
+    hiddenPl = hide ? pl : null;
+  }
+  function enterEye() {
+    if (eyeOn) return;
+    if (!slot) { const s = pickDefault(); if (!s) return; select(s); }
+    eyeOn = true; eyeInit = false;
+    // the viewing camera comes back where it was, relative to its target
+    saved = { off: camera.position.clone().sub(controls.target), fov: camera.fov };
+    controls.enabled = false;
+    hideBody(sel(), true);
+    document.body.classList.add('eye'); eyeBtn.classList.add('on');
+  }
+  function exitEye() {
+    if (!eyeOn) return;
+    eyeOn = false;
+    hideBody(hiddenPl, false);
+    camera.position.copy(controls.target).add(saved.off);
+    camera.fov = saved.fov; camera.updateProjectionMatrix();
+    camera.lookAt(controls.target);
+    controls.enabled = true; controls.update();
+    document.body.classList.remove('eye'); eyeBtn.classList.remove('on');
+  }
+  const smQ = new THREE.Quaternion(), smEye = new THREE.Vector3(), qT = new THREE.Quaternion();
+  const FLIP = new THREE.Quaternion(0, 1, 0, 0);          // a camera looks down its -z; the head frame's gaze is +z
+  function tickEye(dt, sought) {
+    // the picture is kept level, the head's roll taken out: perception
+    // keeps the horizon where it is while the head tilts
+    tA.copy(fr.fwd);
+    if (Math.abs(tA.y) < 0.95) tB.set(0, 1, 0).addScaledVector(tA, -tA.y).normalize(); else tB.copy(fr.up);
+    tC.crossVectors(tB, tA).normalize();                   // up × fwd = left
+    tM.makeBasis(tC, tB, tA);
+    qT.setFromRotationMatrix(tM);
+    // fr is already eased (see easeFrame), so the picture takes it as it is
+    smQ.copy(qT); smEye.copy(fr.eye); eyeInit = true;
+    cube.position.copy(smEye); cube.quaternion.copy(smQ);
+    // the viewing camera parks at the eye: the ball's size, the icons and
+    // the name pills take their scale and distance from it
+    camera.position.copy(smEye);
+    camera.quaternion.copy(smQ).multiply(FLIP);
+    if (camera.fov !== EYE_FOV) { camera.fov = EYE_FOV; camera.updateProjectionMatrix(); }
+  }
+  // five faces (nothing in the field lies more than 100° off the gaze, so
+  // the face behind the head is never sampled), the shadow map once for all
+  // of them, then the composite. Slow frames step the faces down (1024 ->
+  // 768 -> 512), never up again.
+  // The bodies are the cost: three never frustum-culls a posed body (the
+  // pose can take it anywhere), so each face would draw all of them. Each
+  // body is instead shown only to the faces whose 90° it can reach, with a
+  // margin for its size; the front face goes first with everyone in, since
+  // the shadow pass runs in the frame's first render and every body casts.
+  const FACE_ORDER = [4, 0, 1, 2, 3];                      // PZ first, NZ never
+  const faceMask = new Uint8Array(NSLOTS), wasVis = new Uint8Array(NSLOTS);
+  const invQ = new THREE.Quaternion();
+  function cullMasks() {
+    invQ.copy(cube.quaternion).invert();
+    for (const q of players) {
+      wasVis[q.slot] = q.rig.visible ? 1 : 0;
+      faceMask[q.slot] = 0x1f;
+      if (!q.rig.visible) continue;
+      if (q === hiddenPl) { faceMask[q.slot] = 0; continue; }         // his own body: it cast its shadow in the first face
+      tA.set(q.rig.position.x, q.rig.position.y + 1.0, q.rig.position.z).sub(smEye);
+      const dist = tA.length();
+      if (dist < 5) continue;
+      tA.applyQuaternion(invQ).multiplyScalar(1 / dist);
+      const margin = 0.9553 + Math.asin(Math.min(1, 2.2 / dist));   // the face's corner half-angle (54.7°) + the body
+      const within = c => Math.acos(THREE.MathUtils.clamp(c, -1, 1)) < margin;
+      faceMask[q.slot] = (within(tA.x) ? 1 : 0) | (within(-tA.x) ? 2 : 0) | (within(tA.y) ? 4 : 0)
+                       | (within(-tA.y) ? 8 : 0) | (within(tA.z) ? 16 : 0);
+    }
+  }
+  let lastT = 0, slow = 0;
+  function render() {
+    if (!eyeOn || !eyeInit) return false;
+    fitProjection();
+    eyeMat.uniforms.uKnown.value = known;
+    if (cube.coordinateSystem !== renderer.coordinateSystem) {
+      cube.coordinateSystem = renderer.coordinateSystem;
+      cube.updateCoordinateSystem();
+    }
+    cube.updateMatrixWorld(true);
+    const sm = renderer.shadowMap, auto = sm.autoUpdate;
+    sm.autoUpdate = false; sm.needsUpdate = true;
+    const xr = renderer.xr.enabled;
+    renderer.xr.enabled = false;
+    const cams = cube.children;                            // PX NX PY NY PZ NZ
+    cullMasks();
+    for (let k = 0; k < 5; k++) {
+      const i = FACE_ORDER[k];
+      if (k > 0) for (const q of players) if (wasVis[q.slot]) q.rig.visible = !!(faceMask[q.slot] & (1 << i));
+      rt.texture.generateMipmaps = k === 4;                // mips once, with every face in
+      renderer.setRenderTarget(rt, i);
+      renderer.render(scene, cams[i]);
+    }
+    for (const q of players) if (wasVis[q.slot]) q.rig.visible = true;
+    renderer.setRenderTarget(null);
+    renderer.render(quadScene, quadCam);
+    renderer.xr.enabled = xr;
+    sm.autoUpdate = auto;
+    const now = performance.now();
+    if (lastT && now - lastT < 250) slow = now - lastT > 28 ? slow + (now - lastT) : Math.max(0, slow - (now - lastT));
+    lastT = now;
+    if (slow > 2500 && size > 512) {
+      makeTarget(size > 768 ? 768 : 512); slow = 0;
+      console.warn(`[gaze] eye view: faces down to ${size} px`);
+    }
+    return true;
+  }
+
+  // ---- once a frame ----
+  const zones = new Int8Array(NSLOTS);
+  const others = [];
+  function tick(ctx) {
+    const { dt, frame, f0, sought, cutNow } = ctx;
+    clock += dt;
+    refreshMenu(performance.now());
+    const pl = sel();
+    if (!pl) return;
+    // the head frame: the data's while the joints are there, held HOLD
+    // after they drop out, then the body's facing with the gaze unknown
+    const st = driver.state.get(slot);
+    const live = pl.rig.visible && driver.posedNow.has(slot) && !!st?.L && !!headFrame(st.L, raw);
+    if (live) { lastDataT = clock; holdFrame(pl); }
+    const fresh = live || clock - lastDataT < HOLD;
+    if (!fresh) standIn(pl);
+    easeFrame(dt, frSnap || sought || cutNow); frSnap = false;
+    // the field dims over a while and comes back quickly: joints that drop out
+    // for a second at the edge of the broadcast picture barely dim it
+    known += ((fresh ? 1 : 0) - known) * Math.min(dt / (fresh ? 0.2 : 0.6), 1);
+    const sure = known >= 0.5;                            // what the labels and the chip go by
+    fieldMat.uniforms.uKnown.value = known;
+    // the sightings: a seek or a cut throws the history away and reads it back
+    if (sought || cutNow) resetSight();
+    if (needLook && !lbPending) { needLook = false; lookback(slot, f0); }
+    others.length = 0;
+    for (const q of players) if (q.rig.visible) others.push(q.rig.position);
+    for (const q of players) {
+      if (q === pl || !q.rig.visible) { zones[q.slot] = 0; continue; }
+      tA.set(q.rig.position.x, q.rig.position.y + TARGET_H, q.rig.position.z);
+      let { zone } = zoneOf(fr, tA);
+      if (zone === 3 && occluded(fr.eye, q.rig.position, others)) zone = 2;
+      zones[q.slot] = zone;
+      if (fresh && zone === 3) last[q.slot] = frame;      // a sighting counts on the data, not the eased picture
+    }
+    updateLabels(pl, frame, zones, sure);
+    chip(pl, sure);
+    // the turf, the line and the ring from above; out of the eye they are not drawn
+    fieldMesh.visible = ring.visible = line.visible = !eyeOn;
+    if (!eyeOn) {
+      ring.position.set(pl.rig.position.x, 0.03, pl.rig.position.z);
+      const lp = lineGeo.attributes.position;
+      lp.setXYZ(0, fr.eye.x, fr.eye.y, fr.eye.z);
+      lp.setXYZ(1, fr.eye.x + fr.fwd.x * 6, fr.eye.y + fr.fwd.y * 6, fr.eye.z + fr.fwd.z * 6);
+      lp.needsUpdate = true;
+    } else {
+      // no markers through the eyes: nobody sees icons or the clip labels
+      // (debugging) over heads; the name pills stay when they are switched
+      // on. The picked player's own markers would hang in front of his eyes
+      for (const q of players) {
+        q.icoTracked.visible = q.icoPosed.visible = q.icoGuess.visible = false;
+        if (q.clipSprite) q.clipSprite.visible = false;
+      }
+      if (pl.nameSprite) pl.nameSprite.visible = false;
+      tickEye(dt, sought);
+    }
+  }
+
+  return { select, tick, render, enterEye, exitEye,
+           get slot() { return slot; }, get eyeOn() { return eyeOn; }, get frame() { return fr; }, get last() { return last; },
+           get state() { return { known, fresh: clock - lastDataT < HOLD, lastDataT, clock, lbPending, size }; } };
+}

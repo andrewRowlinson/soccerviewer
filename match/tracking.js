@@ -17,6 +17,9 @@ export const PREFETCH_AT = 50;
 //                          called, onBusy(false) follows when it lands)
 //   tracking.win           the current window
 //   tracking.at(i, slot)   {x, y, vx, vy} of a slot at window index i
+//   tracking.query(sql)    a read of the tables of its own (the sightings
+//                          gaze.js reads back on a seek), queued behind the
+//                          window fetches: one query at a time
 export function createTracking({ conn, N, NSLOTS, slotByPid, FPS, onBusy }) {
   // velocity is a SQL window function
   const windowSQL = (a, b) => `
@@ -73,12 +76,20 @@ export function createTracking({ conn, N, NSLOTS, slotByPid, FPS, onBusy }) {
     WHERE d.seq >= ${a}
     ORDER BY d.seq`;
 
-  // one query per window: concurrent queries on a single DuckDB-WASM
-  // connection deadlock
+  // one query at a time: concurrent queries on a single DuckDB-WASM
+  // connection deadlock, so the window fetches and any other read of the
+  // tables while the match plays go through one chain
+  let chain = Promise.resolve();
+  function serial(fn) {
+    const p = chain.then(fn);
+    chain = p.then(() => {}, () => {});
+    return p;
+  }
+  const query = sql => serial(() => conn.query(sql));
   async function fetchWindow(start) {
     const end = Math.min(start + WINDOW_FRAMES - 1, N - 1);
     const nf = end - start + 1;
-    const tbl = await conn.query(windowSQL(start, end));
+    const tbl = await query(windowSQL(start, end));
     const pos = new Float32Array(nf * NSLOTS * 2).fill(NaN);
     const vel = new Float32Array(nf * NSLOTS * 2);
     const det = new Uint8Array(nf * NSLOTS);
@@ -154,5 +165,5 @@ export function createTracking({ conn, N, NSLOTS, slotByPid, FPS, onBusy }) {
     const o = (i * NSLOTS + slot) * 2;
     return { x: win.pos[o], y: win.pos[o + 1], vx: win.vel[o], vy: win.vel[o + 1] };
   };
-  return { load, ensure, at, get win() { return win; } };
+  return { load, ensure, at, query, get win() { return win; } };
 }

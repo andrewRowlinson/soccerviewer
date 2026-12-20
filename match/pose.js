@@ -501,6 +501,7 @@ export class PoseDriver {
       for (const k of JOINTS) { L[k].x += dx; L[k].z += dz; }
     }
     derive(L);
+    st.L = L;        // the landmarks as laid on the body, for whoever reads them (gaze.js reads the head)
     if (this.dots) this.dots.add(L);
 
     // retarget, parents first; the clip's locals are kept for the blend. A

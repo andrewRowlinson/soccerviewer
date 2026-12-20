@@ -116,6 +116,7 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
   }
   let planSign = 1;                          // which goal (±x) ends up screen-top
   document.querySelectorAll('#views button[data-view]').forEach(b => b.onclick = () => {
+    b.blur();                       // the keys stay the viewer's (space = play, not this button again)
     if (b.dataset.view === 'tv') {
       // follow the broadcast: fixed camera, aim and zoom from the footprint
       exitTv();                       // clicking it again re-seats the camera

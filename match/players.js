@@ -263,7 +263,7 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
              slot: pIdx + 1,
              yaw: 0, ema: 0, pace: 0, cvx: 0, cvz: 0, vx: 0, vz: 0, ox: 0, oz: 0, pendingTurn: 0, switchedAt: -Infinity, slowTs: 0, blendTs: 0,
              gk: p.gk, retreat: false, turned: false,
-             mats, kitMats, kitUniforms, teamId: p.team_id, number: p.number, name: p.name,
+             mats, kitMats, kitUniforms, teamId: p.team_id, number: p.number, name: p.name, role: p.role ?? null,
              nameSprite: null, wasVisible: false, appearAt: 0, det: 1 };
   });
   applyKits();
