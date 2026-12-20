@@ -261,7 +261,7 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
     rig.add(icoTracked, icoGuess, icoPosed);
     return { rig, mixer, action, bones, icoTracked, icoGuess, icoPosed, clipKey: 'idle',
              slot: pIdx + 1,
-             yaw: 0, ema: 0, vx: 0, vz: 0, ox: 0, oz: 0, pendingTurn: 0, switchedAt: 0,
+             yaw: 0, ema: 0, pace: 0, cvx: 0, cvz: 0, vx: 0, vz: 0, ox: 0, oz: 0, pendingTurn: 0, switchedAt: -Infinity,
              gk: p.gk, retreat: false, turned: false,
              mats, kitMats, kitUniforms, teamId: p.team_id, number: p.number, name: p.name,
              nameSprite: null, wasVisible: false, appearAt: 0, det: 1 };

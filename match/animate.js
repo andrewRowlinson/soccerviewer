@@ -114,13 +114,17 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
     // post-action catch-up: an action one-shot pins the feet while the
     // tracked position walks on; afterwards close the gap at a jog rate in
     // the run cycle instead of sliding the pose or teleporting
+    // In match time (dt x tlRate), like the track and the gait: the gap
+    // closes at 2.5 m/s of match whatever the playback speed, and holds
+    // while paused. (cvx, cvz) is the catch-up's own velocity, for the pace
     const om = Math.hypot(pl.ox, pl.oz);
-    pl.catch = 0;   // the catch-up's own ground speed, m/s: the gait below keeps pace with it
-    if (om > 1e-3) {
-      const step = Math.min(om, 2.5 * dt);
+    const mdt = dt * Math.abs(tlRate);
+    pl.cvx = 0; pl.cvz = 0;
+    if (om > 1e-3 && mdt > 1e-4) {
+      const step = Math.min(om, 2.5 * mdt);
       pl.ox -= (pl.ox / om) * step;
       pl.oz -= (pl.oz / om) * step;
-      if (dt > 1e-4) pl.catch = step / dt;
+      pl.cvx = -(pl.ox / om) * step / mdt; pl.cvz = -(pl.oz / om) * step / mdt;
     }
     pl.rig.position.set(x + pl.ox, 0, z + pl.oz);
 
@@ -131,22 +135,27 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
     // the spot he is NOT at, so the blend's velocity replaces it (zero
     // during the hold — he stands over the ball and plays it)
     if (gAt) { vw.x = gvx; vw.z = gvz; }
-    pl.vx += (vw.x - pl.vx) * 0.15;
-    pl.vz += (vw.z - pl.vz) * 0.15;
+    // a tracked jump (a cut in the timeline, a re-identification) is not a
+    // sprint: nobody moves at 12 m/s, so heading and pace hold through the
+    // spike instead of swinging him round and flashing the sprint cycle
+    const spRaw = Math.hypot(vw.x, vw.z);
+    const spike = spRaw > 12;
+    if (!spike) {
+      pl.vx += (vw.x - pl.vx) * 0.15;
+      pl.vz += (vw.z - pl.vz) * 0.15;
+    }
     // the pace from the speed itself, not the smoothed vector's length: a
     // turn's opposing velocities cancel in the vector, and the walk cycle
     // then stopped dead mid-turn while the track went on
-    // a tracked jump (a cut in the timeline, a re-identification) is not a
-    // sprint: nobody moves at 12 m/s, so the pace holds through the spike
-    // instead of flashing the sprint cycle on a standing man
-    const spRaw = Math.hypot(vw.x, vw.z);
-    const sp = spRaw > 12 ? pl.ema : spRaw;
-    pl.ema += (sp - pl.ema) * 0.2;
-    // the body's actual pace: the track's, plus the walk-off of a
-    // one-shot's pin (the catch-up above). The ladder and the gait both
-    // follow it, so a man closing a pinned kick's gap jogs the gap closed
-    // instead of sliding on walking feet
-    const pace = pl.ema + pl.catch;
+    pl.ema += ((spike ? pl.ema : spRaw) - pl.ema) * 0.2;
+    // the body's actual pace: the track's velocity plus the walk-off of a
+    // one-shot's pin (the catch-up above), as vectors, so a catch-up
+    // against the track's heading slows the feet as it slows the body.
+    // The ladder and the gait both follow it, so a man closing a pinned
+    // kick's gap jogs it closed instead of sliding on walking feet
+    const bodyRaw = Math.hypot(vw.x + pl.cvx, vw.z + pl.cvz);
+    pl.pace += ((spike ? pl.pace : bodyRaw) - pl.pace) * 0.2;
+    const pace = pl.pace;
 
     // settle phase: glide the thrower onto the spot before the wind-up;
     // without it the whole throw is 3 timeline frames
