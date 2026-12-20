@@ -106,6 +106,24 @@
   <button id="helpBtn" title="controls & what things mean">?</button>
 </div>
 <script type="module">
+// The match page. Everything here runs once, in the numbered order below,
+// and the render loop at the end draws the frames. Each module owns one
+// subject (README "Where the code lives"):
+//   convert.js    the cached tables, the common format, opened in DuckDB
+//   pitch.js      pitch metres onto the 3D world
+//   ui.js         the text and controls over the picture, and the playhead
+//   events.js     what each player does at each event (moments.js: the
+//                 moments menu and the running score)
+//   tracking.js   the tracked positions, in windows ahead of the playhead
+//   scene.js      the stadium: scene, camera, renderer, controls
+//   players.js    the one body, then the 22 players (kits.js, markers.js)
+//   clips.js      the animation clips and the timing of each action
+//   effects.js    rings, trails and shading on the pitch
+//   ball.js       the ball
+//   camera.js     how the viewing camera moves
+//   animate.js    what each player's body does this frame
+//   pose.js       body pose from the data, where a pose file exists
+
 // quiet console by default: the load-time narration — every decision the
 // reenactment makes (glued goals, ghost runs, turns, lofted balls…) — prints
 // only with ?debug in the URL. Errors and warnings always print.
@@ -118,7 +136,7 @@ const trace = m => {
 };
 addEventListener('unhandledrejection', e => trace('BOOT FAILED: ' + (e.reason && e.reason.message || e.reason)));
 addEventListener('error', e => trace('ERROR: ' + e.message));
-import * as THREE from 'three';
+import { Clock } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { bootDuckDB, readCached, ensureEvents } from './convert.js';
 import { createPitch } from './pitch.js';
@@ -148,6 +166,7 @@ if (!/^[0-9]{1,12}$/.test(MATCH_DIR ?? '')) {
   throw new Error('no match id');
 }
 
+// ---------- 1. the match, from the cached tables (convert.js, pitch.js) ----------
 trace('instantiating wasm');
 const { db, conn } = await bootDuckDB();
 trace('registering data files');
@@ -163,7 +182,8 @@ await registerCached('matches.parquet');
 await registerCached('players.parquet');
 await registerCached('frames.parquet');
 
-// body orientation for SkillCorner it is estimated
+// body orientation (a yaw per player per frame) when a provider has it: the
+// tracking windows join this table. SkillCorner has none, so it stays empty
 await conn.query(
   `CREATE TABLE orientation (frame_id INTEGER, player_id INTEGER, yaw FLOAT)`);
 
@@ -174,7 +194,7 @@ const FPS = match.fps, N = match.n_frames;
 // the pitch model is a standard 105 x 68 m; other sizes are scaled onto it
 // (pitch.js maps common-format pitch metres onto the 3D world)
 const pitch = createPitch({ length: match.pitch_length, width: match.pitch_width });
-const { SCALE, HALF_L, HALF_W, toWorld } = pitch;
+const { SCALE, toWorld } = pitch;
 
 // team acronyms: the feed's 3-letter codes, from matches.parquet; the
 // meta.json lookup is the fallback for matches converted before schema 2.
@@ -200,18 +220,18 @@ if (!(match.schema_version >= 2) || !match.home_number)
     + " number_color — team colours are being guessed. Re-drop the match's"
     + ' three files (or re-open it from the opendata list) to fix.');
 
-// ---------- the text and controls over the picture (ui.js) ----------
+// ---------- 2. the text and controls over the picture (ui.js) ----------
 // The team pills paint now, from the feed's colours, so the HUD never shows
 // plain text during boot; the score stays 0-0 until the events are read.
 // ui also owns the playhead the render loop advances, and the kits in use.
 const ui = createUI({ match, roster, N, FPS, params: PARAMS, teamTag, dlog });
 
-// slot 0 = ball, then roster order
+// ---------- 3. the events (events.js): what each player does at each event ----------
+// slot 0 = ball, then roster order: the index every per-player map uses
 const slotByPid = new Map([[0, 0]]);
 roster.forEach((p, i) => slotByPid.set(p.player_id, i + 1));
 const NSLOTS = roster.length + 1;
 
-// ---------- the events (events.js): what each player does at each event ----------
 // Optional: a match cached without an events file plays from the tracking
 // alone. The maps and arrays are the objects the render loop and the pose
 // driver read, so they are taken from the result once and never reassigned.
@@ -229,12 +249,12 @@ ui.scoreSteps = events.scoreSteps;   // the HUD score reads the running score fr
 
 ui.fillMoments(moments);             // the moments menu
 
-// ---------- tracked positions, in windows ahead of the playhead (tracking.js) ----------
+// ---------- 4. tracked positions, in windows ahead of the playhead (tracking.js) ----------
 const status = document.getElementById('status');
 const tracking = createTracking({ conn, N, NSLOTS, slotByPid, FPS,
   onBusy: busy => { status.textContent = busy ? '⏳' : ''; } });
 
-// ---------- the stadium (scene.js): scene, camera, renderer, controls, open air ----------
+// ---------- 5. the stadium (scene.js): scene, camera, renderer, controls, open air ----------
 const { scene, camera, renderer, governor, controls, sky } =
   createScene({ dpr: PARAMS.get('dpr'), pitch });
 const hooks = [];   // per-frame extensions, called after the ball logic, before the render
@@ -263,6 +283,8 @@ window.__viewer.probe = pid => {
 };
 
 trace('duckdb + metadata ready');
+
+// ---------- 6. the model files: the one body and the clips (players.js, clips.js) ----------
 const loader = new GLTFLoader();
 // imported (not public/) assets: Vite content-hashes the built filenames,
 // so a regenerated glb is never served stale from a browser cache
@@ -301,28 +323,22 @@ const allActions = [...actionsBySlot.entries()]
     ({ seq: a.seq, key: a.key, release: a.release, post: a.post, slot })))
   .sort((a, b) => a.seq - b.seq);
 
-// "names" toggle: player name sprites above the head, using the same
-// camera-facing sprite setup as the status icons, stacked above the ▼/×.
-// Off by default (22 labels is clutter); sprites build lazily on first toggle.
-
-// the 22 players, cloned from the one body and dressed (players.js)
+// ---------- 7. the 22 players (players.js), and body pose from the data (pose.js) ----------
+// cloned from the one body and dressed
 const { players, applyKits, showPlayer, hidePlayer, setClip, setClipInstant } =
   createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, camera, match, ui, actionsBySlot });
 window.__viewer.players = players;
 
-// pose-driven players (prototype): ?pose loads SkillCorner body-pose joints
-// for this match (?pose=<url> for another file), &dots shows the smoothed
-// joints that drive the bones, &poseabs places bodies at the pose data's
-// own coordinates instead of on the track, &posetest transplants the
-// file's players onto this match's visible players to check the
-// retargeting anywhere
-// body pose from a SkillCorner pose file: used whenever one exists for this
-// match (converted with it on the landing page and cached in OPFS beside
-// the parquet, read by frame window; else pose/<match id>.jsonl.gz beside
-// the pages; ?pose=<url> names another file, a bare ?pose the bundled
-// sample). While it drives the players the "pose" switch in the bar shows
-// the spheres at the joints the file gives, the ones driving the bones
+// body pose from the data (pose.js): used whenever a pose file exists for
+// this match (converted with it on the landing page and cached in OPFS
+// beside the parquet, read by frame window; else pose/<match id>.jsonl.gz
+// beside the pages; ?pose=<url> names another file, a bare ?pose the
+// bundled sample). While it drives the players the "pose" switch in the bar
+// shows spheres at the joints the file gives, the ones driving the bones
 // (&dots starts them on), and the legend follows the markers' new meaning.
+// Debug options: &poseabs places bodies at the pose data's own coordinates
+// instead of on the track; &posetest transplants the file's players onto
+// this match's visible players to check the retargeting anywhere.
 {
   const poseBox = document.getElementById('pose'), poseLbl = document.getElementById('poselbl');
   poseBox.checked = PARAMS.has('dots');
@@ -353,7 +369,7 @@ window.__viewer.players = players;
 // the kit swatches and the hover tooltip need the players (ui.js)
 ui.bindPlayers({ players, camera, canvas: renderer.domElement, applyKits });
 
-
+// ---------- 8. the ball, the camera and the animator (ball.js, camera.js, animate.js) ----------
 // the ball (ball.js): drawn larger than life at pitch zoom, eased along its
 // track, leashed to the feet of the man on it, in a thrower's hands, flown
 // into the net on a goal the track lost
@@ -373,10 +389,17 @@ const { animatePlayer, pullScorer } = createAnimator({
   throwsBySlot, actionsBySlot, ghostBySlot, carryBySlot, spansBySlot,
   MAX_PRE, THROW_SLOW, THROW_PRE, THROW_POST, THROW_SETUP, THROW_CARRY, effects, ball });
 
-// ---------- playback ----------
+// ---------- 9. the render loop ----------
+// Every frame, in this order: the playhead moves (ui) → the tracking window
+// for it (tracking) → the ball eases along its track (ball) → each player's
+// body: clip, place, facing (animate) → the goal-line glue window and the
+// scorer's late run (ball, animate) → the body pose over the clips (pose.js)
+// → the ball onto the feet, the hands or into the net (ball) → trail, pulses,
+// the possession ring (effects) → chip, clock, score (ui) → the camera
+// (camera) → the per-frame hooks → draw.
 window.__viewer.frame = () => ui.frame;   // for the __viewer.probe() debug helper
 let lastFrameId = -1;   // source frame_id of the last picture: a jump is a cut
-const clock = new THREE.Clock();
+const clock = new Clock();
 
 trace('players cloned, fetching window 0');
 const win0 = await tracking.load(0);
@@ -421,10 +444,10 @@ renderer.setAnimationLoop(() => {
   // down for a posed body
   const poseNow = window.__viewer.pose;
 
-  // each player: what the body does this frame (animate.js)
+  // the per-frame context the modules read, built once
   const ctx = { dt, tlRate, frame, f0, i0, i1, k, win, at, RAW, poseNow, sought, cutNow };
   trackBall(ctx);   // the tracked ball, eased — unless a thrower holds it (ball.js)
-  for (const pl of players) animatePlayer(pl, ctx);
+  for (const pl of players) animatePlayer(pl, ctx);   // each player's body this frame (animate.js)
 
   const gg = goalGlueWindow(ctx);   // the goal-line glue's window (ball.js), before the pose
   pullScorer(gg, ctx);   // the scorer's late run onto the strike spot, before the pose anchors on him
