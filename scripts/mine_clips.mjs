@@ -1,18 +1,23 @@
 #!/usr/bin/env node
 // Mines animation clips out of SkillCorner body-pose files: the real walk,
-// backpedal, throw-in and standing turns of the players in the data, as
-// averaged joint trajectories the viewer retargets onto its skeleton at
-// load (match/mined.js). The GameplayFootball library has no walk, no
-// backpedal, a half-second throw and turns that the engine rotates; the
-// pose data has thousands of each.
+// run, sprint, sidestep, backpedal and standing turns of the players in the
+// data, as averaged joint trajectories the viewer retargets onto its
+// skeleton at load (match/mined.js). The GameplayFootball library has no
+// walk, no backpedal, a half-second throw and turns that the engine
+// rotates; the pose data has thousands of each.
 //
 // Every posed player's continuous runs of frames are scanned for:
 //   walk     a full stride at walking pace, moving the way the hips face
+//   run      a full stride at running pace; sprint, one at sprinting pace
+//   side     a sidestep cycle (step out, close), moving across the hips
 //   back     a full stride at walking pace, moving against the hips
-//   throw    both wrists above the nose for 0.2 s or more, then the release
-//            (the last such frame); 1.2 s before it to 0.6 s after
 //   turn     a standing change of hip facing of 30 deg or more, binned by
-//            45 / 90 / 135 / 180 and mirrored onto left turns
+//            45 / 90 / 135 / 180 and mirrored onto left turns; the same
+//            with the feed's possession on the turner as ballturn
+//   throw    (off by default) both wrists above the nose for 0.2 s or more,
+//            then the release; 1.2 s before it to 0.6 s after
+//   slide, fall, getup  (off by default, not shipped: too few samples to
+//            average without contorting the trunk) the one-shots, clustered
 // Each sample is put in a canonical frame (mid-hip over the origin, facing
 // +z as the viewer's natural pose does, scaled to a 0.506 m torso), strides
 // and turns are resampled onto a fixed number of phase samples, and the
@@ -23,7 +28,7 @@
 // the viewer's frame (pose.js), metres.
 //
 //   node scripts/mine_clips.mjs <pose files...> [--out match/assets/mined_clips.json]
-//                                [--limit <lines>] [--what walk,back,throw,turn]
+//                                [--limit <lines>] [--what walk,back,side,run,sprint,turn]
 // A pose file is a .jsonl, a .jsonl.gz or the published .jsonl.zip (one
 // entry, zip64). Files from the internet are untrusted: they are parsed as
 // JSON only, never executed.
@@ -48,6 +53,8 @@ const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(name); return i < 0 ? dflt : args.splice(i, 2)[1]; };
 const OUT = opt('--out', 'match/assets/mined_clips.json');
 const LIMIT = Number(opt('--limit', Infinity));
+if (!OUT || OUT.startsWith('--')) { console.error('--out needs a path'); process.exit(2); }
+if (Number.isNaN(LIMIT)) { console.error('--limit needs a number of lines'); process.exit(2); }
 // the throw is not mined by default: the data's wrists peak about 1.6 m on
 // a throw-in (22 of them in 1925299), a hand's reach short of a real one,
 // so the averaged throw keeps the hands at head height; the GRF throw stays
@@ -575,10 +582,10 @@ function mineTurns(run, S) {
   let i = 0;
   while (i < n) {
     if (Math.abs(S.yawRate[i]) < TURN_RATE) { i++; continue; }
-    const sign = Math.sign(S.yawRate[i]);
+    const rateSign = Math.sign(S.yawRate[i]);
     let j = i, gap = 0;
     for (let t = i + 1; t < n; t++) {
-      if (Math.sign(S.yawRate[t]) === sign && Math.abs(S.yawRate[t]) >= TURN_RATE) { j = t; gap = 0; }
+      if (Math.sign(S.yawRate[t]) === rateSign && Math.abs(S.yawRate[t]) >= TURN_RATE) { j = t; gap = 0; }
       else if (++gap > 5) break;
     }
     const a = Math.max(0, i - 5), b = Math.min(n - 1, j + 5);     // settle either side
@@ -587,6 +594,7 @@ function mineTurns(run, S) {
     if (deg >= 30 && deg <= 205 && dur >= 0.3 && dur <= 2.2 && spMax < 1.5 && a > 0 && b < n - 1) {
       const bin = TURN_BINS.find(v => deg < v + 22.5) ?? 180;
       const binRad = bin * Math.PI / 180;
+      const sign = Math.sign(angle);   // the settled angle's sense, the same one yawRef uses (the first fast frame's can differ)
       const scale = TORSO / S.torso;
       const out = new Float32Array(TURN_T * NJ * 3), buf = new Float32Array(NJ * 3);
       for (let s = 0; s < TURN_T; s++) {
@@ -693,6 +701,7 @@ function closeRun(r) {
 }
 
 async function scan(path) {
+  framesIn = 0; runsClosed = 0;   // this file's own totals in its summary line
   let lines = 0, t0 = Date.now(), lastFrame = -1;
   hips.clear(); poss.clear();
   for await (const line of lineStream(path)) {
@@ -708,7 +717,7 @@ async function scan(path) {
     const seen = new Set();
     for (const p of o.player_data) {
       const j = p && p.joints;
-      if (!j) continue;
+      if (!j || seen.has(p.player_id)) continue;   // a player listed twice in a frame would shift his run's index off its frame
       const a = new Float32Array(NJ * 3).fill(NaN);
       let core = 0;
       for (const name in j) {
@@ -955,7 +964,8 @@ for (const [key, s] of samples) {
   // a variant is kept only with a handful of samples behind it (three
   // frontal slides averaged to a man still on his feet);
   // the viewer falls back to the pooled slide for a variant not here
-  if ((key.startsWith('slide_') && n < 4) || (key.startsWith('fall_') && n < 4) || (key.startsWith('getup_') && n < 6) || (key.startsWith('ballturn_') && n < 6)) { process.stderr.write(`${key}: ${n} samples, too few, dropped\n`); continue; }
+  if ((key.startsWith('slide_') && n < 4) || (key.startsWith('fall_') && n < 4) || (key.startsWith('getup_') && n < 6) || (key.startsWith('ballturn_') && n < 6)
+      || (/^(turn_|walk$|back$|side$|run$|sprint$)/.test(key) && n < 6)) { process.stderr.write(`${key}: ${n} samples, too few, dropped\n`); continue; }
   let clip = medianClip(s.list, s.T), out;
   if (key === 'walk' || key === 'back' || key === 'side' || key === 'run' || key === 'sprint') {
     // a sidestep's step-out and close are different movements: no mirrored

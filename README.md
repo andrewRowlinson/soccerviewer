@@ -76,7 +76,7 @@ Some edits remain even in raw mode:
   those gaps, so it covers tracked play only.
 - Throw-in takers are placed on the touchline when they are not tracked.
 - The ball motion is lightly smoothed. The ball never sinks below the turf, and frames with no recorded height are treated as ground level.
-- Without body-pose data, poses, animations and the direction players face derive from x/y positions. The walk, the run, the sprint, the sidestep, the backpedal and the standing turns (with and without the ball) are real ones all the same: averaged from thousands of strides and turns in SkillCorner's open body-pose data (`scripts/mine_clips.mjs`), and retargeted onto the player at load; the rest of the animations are game clips.
+- Without body-pose data, poses, animations and the direction players face derive from x/y positions. The walk, the run, the sprint, the sidestep, the backpedal and the standing turns (with and without the ball) are real ones all the same: averaged from tens to thousands of strides and turns in SkillCorner's open body-pose data (`scripts/mine_clips.mjs`), and retargeted onto the player at load; the rest of the animations are game clips.
 - Positions are interpolated between frames for smooth playback.
 
 ## The common format
@@ -124,7 +124,9 @@ The SkillCorner converter is `match/skillcorner-parser.sql` (the tracking, the r
 | `match/effects.js` | rings, trails and shading on the pitch |
 | `match/camera.js` | how the viewing camera moves: W A S D, 🚁, tv, the glide after a moments jump |
 | `match/pose.js`, `match/pose-store.js`, `match/pose-worker.js` | body pose from the data: the driver that lays the joints over the bodies, the cache, the converter |
-| `match/assets/` | the model files: the body, the clips, the ball |
+| `match/mined.js`, `scripts/mine_clips.mjs` | the clips mined from the body-pose data: the miner that averages them into `match/assets/mined_clips.json`, and the loader that retargets them onto the skeleton |
+| `viewer/index.html` | the clip viewer: one player on the centre spot playing any clip the match page can play |
+| `match/assets/` | the model files: the body, the clips, the ball, and the mined clips |
 
 ## Credits & licenses
 

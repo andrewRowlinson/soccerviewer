@@ -90,7 +90,7 @@ THE SOFTWARE.
 ```
 
 No frame of the pose data itself is distributed: the file holds only the
-averaged motion of thousands of strides and turns, with no player
+averaged motion of tens to thousands of strides and turns, with no player
 identifiable in it.
 
 ### The Unlicense (GameplayFootball assets)

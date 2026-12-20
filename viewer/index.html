@@ -98,14 +98,15 @@ const group = (label, items) => {
   for (const it of items) { entries.push(it); g.appendChild(new Option(it.label, String(entries.length - 1))); }
   sel.appendChild(g);
 };
-const minedKeys = Object.keys(mined.clips).sort();
+// the `_l` twin of a turn or the sidestep is the base clip itself; the `_r` is its mirror
+const minedKeys = Object.keys(mined.clips).filter(k => !(k.endsWith('_l') && mined.clips[k.slice(0, -2)])).sort();
 group(`mined from the body-pose data (${minedKeys.length})`, minedKeys.map(k => {
   const m = mined.meta[k], base = k.replace(/_[lr]$/, '');
   const n = (mined.meta[base] ?? m)?.n;
   return { label: `${k}${n ? `  ·  ${n} samples` : ''}${m?.speed ? `  ·  ${m.speed} m/s` : ''}`, clip: mined.clips[k], loop: m?.kind === 'loop', name: k };
 }));
 const keyItems = [];
-for (const k of Object.keys(CLIPS)) if (clipOf[k]) keyItems.push({ label: `${k}  ·  ladder  ·  ${clipOf[k].mined ? 'mined' : CLIPS[k].name}`, clip: clipOf[k], loop: true, name: k });
+for (const k of Object.keys(CLIPS)) if (clipOf[k]) keyItems.push({ label: `${k}  ·  ladder  ·  ${clipOf[k].mined ? 'mined' : CLIPS[k].name}`, clip: clipOf[k], loop: k === 'idle' || k === 'hold' || CLIPS[k].speed > 0, name: k });   // the throw is one-shot
 for (const k of Object.keys(ACTION_CLIPS)) if (clipOf[k]) keyItems.push({ label: `${k}  ·  action  ·  ${clipOf[k].mined ? 'mined' : ACTION_CLIPS[k].name}`, clip: clipOf[k], loop: false, name: k });
 group(`the viewer's keys (${keyItems.length})`, keyItems);
 group(`clips.glb, GRF (${clipsGlb.animations.length})`, clipsGlb.animations.map(c => ({ label: c.name, clip: c, loop: /movement|ballcontrol|walk|sprint|idle/.test(c.name) && !/accel|turn/.test(c.name), name: c.name })));
@@ -127,18 +128,28 @@ function play(i) {
   action.reset().play();
   pl.action = action; pl.clipKey = it.name;
   pl.wasVisible = false;
+  sel.value = String(i);
+  address();
+}
+// the address names the clip and the frozen fraction, keeping any other
+// parameter (?debug, ?dpr); the HUD shows the same
+function address() {
+  const it = current; if (!it) return;
+  const q = new URLSearchParams(location.search);
+  q.set('clip', it.name);
+  if (freeze.checked) q.set('t', frac.value); else q.delete('t');
+  history.replaceState(null, '', `?${q}`);
   const m = mined.meta[it.name] ?? mined.meta[it.name.replace(/_[lr]$/, '')];
   hud.innerHTML = `<b>${it.name}</b> <span class="k">${it.clip.duration.toFixed(2)} s · ${it.loop ? 'loop' : 'one-shot'}`
     + (m ? ` · mined from ${m.n} samples${m.speed ? ` at ${m.speed} m/s` : ''}${m.exitDeg ? ` · turns ${m.exitDeg}°` : ''}` : '')
-    + `</span><br><span class="k">drag to orbit · scroll to zoom · ?clip=${encodeURIComponent(it.name)}${freeze.checked ? `&t=${frac.value}` : ''}</span>`;
-  sel.value = String(i);
-  history.replaceState(null, '', `?clip=${encodeURIComponent(it.name)}${freeze.checked ? `&t=${frac.value}` : ''}`);
+    + `</span><br><span class="k">drag to orbit · scroll to zoom · ?${q}</span>`;
 }
 sel.onchange = () => play(+sel.value);
 document.getElementById('replay').onclick = () => { if (current) play(entries.indexOf(current)); };
 gkBox.onchange = () => { if (current) play(entries.indexOf(current)); };
 speed.oninput = () => { speedv.textContent = `${(+speed.value).toFixed(1)}×`; };
-frac.oninput = () => { fracv.textContent = (+frac.value).toFixed(2); freeze.checked = true; };
+frac.oninput = () => { fracv.textContent = (+frac.value).toFixed(2); freeze.checked = true; address(); };
+freeze.onchange = address;
 
 // ?clip= by key or GRF name; &t= freezes
 const wanted = PARAMS.get('clip');
