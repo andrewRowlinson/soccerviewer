@@ -285,7 +285,7 @@ async function renderCached() {
     li.append(act);
     li.querySelector('.dl').onclick = async e => {
       e.preventDefault();
-      for (const name of ['frames.parquet', 'players.parquet', 'matches.parquet']) {
+      for (const name of ['frames.parquet', 'players.parquet', 'matches.parquet', 'events.parquet']) {
         const bytes = await readCached(m.id, name);
         if (!bytes) continue;
         const a = document.createElement('a');

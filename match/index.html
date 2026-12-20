@@ -121,7 +121,7 @@ addEventListener('error', e => trace('ERROR: ' + e.message));
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
-import { bootDuckDB, readCached } from './convert.js';
+import { bootDuckDB, readCached, ensureEvents } from './convert.js';
 import { createPitch } from './pitch.js';
 import { loadEvents, emptyEvents } from './events.js';
 import { createTracking } from './tracking.js';
@@ -266,9 +266,12 @@ const NSLOTS = roster.length + 1;
 // driver read, so they are taken from the result once and never reassigned.
 let events = emptyEvents();
 try {
-  await registerCached('events.csv');
-  events = await loadEvents({ conn, match, roster, slotByPid, pitch, FPS, dlog, teamTag });
-} catch (e) { console.warn('dynamic events unavailable:', e); }
+  // events.parquet is the common format's events table; a match converted
+  // before it existed gets it built from its cached raw file here, once
+  if (await ensureEvents(db, conn, MATCH_DIR, trace))
+    events = await loadEvents({ conn, match, roster, slotByPid, pitch, FPS, dlog, teamTag });
+  else trace('no events cached for this match: tracking only');
+} catch (e) { console.warn('events unavailable:', e); }
 const { throwsBySlot, actionsBySlot, possessionSpans, spansBySlot, carryBySlot,
         ghostBySlot, goalGlues, moments } = events;
 scoreSteps = events.scoreSteps;   // the HUD score reads the running score from here on

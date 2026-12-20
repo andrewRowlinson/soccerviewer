@@ -1,6 +1,7 @@
 // What each player does at each event. Read once when the page loads, from
-// the events and the tracking frames in DuckDB, and handed to the render
-// loop as a schedule keyed by player slot: who throws in when and from
+// the common format's events.parquet and frames.parquet in DuckDB (README,
+// "The common format"), and handed to the render loop as a schedule keyed
+// by player slot: who throws in when and from
 // where, which action clip plays at which frame (the timing windows attach
 // in clips.js once the clip durations are known), who is on the ball when,
 // the ghost touches, the keeper fumbles, the challenges and their victims,
@@ -75,9 +76,9 @@ export async function loadEvents({ conn, match, roster, slotByPid, pitch, FPS, d
 }
 
 // ---------- shared helpers ----------
-// the CSV's booleans arrive as 'True'/'False' strings or as BOOL, by sample
-const tru = v => v === true || v === 'True' || v === 'true';
-// provider x/y -> world facing dir; under ~0.3 m of ball travel the
+// the match clock of an event, m:ss, as the HUD and the moments menu show it
+const clockText = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+// pitch dx/dy -> world facing dir; under ~0.3 m of ball travel the
 // direction is optical noise, not a kick
 const wdir = (dx, dy) => {
   const l = Math.hypot(dx, dy);
@@ -97,33 +98,26 @@ const variant = (key, speed) => {
   const t = s > tierSpeeds.sprint ? 'sprint' : 'walk';
   return ACTION_CLIPS[`${key}_${t}`] ? `${key}_${t}` : key;
 };
-const RECEPTIONS = new Set(['pass_reception', 'pass_interception', 'recovery',
-  'free_kick_reception', 'free_kick_interception', 'throw_in_reception',
-  'throw_in_interception', 'corner_reception', 'corner_interception',
-  'goal_kick_reception', 'goal_kick_interception']);
+// the possession starts that are a first touch (a keep or an unknown is not)
+const RECEPTIONS = new Set(['reception', 'interception', 'recovery']);
 
 // ---------- throw-ins ----------
-// event -> animation alignment: throw-in restarts from dynamic_events,
+// event -> animation alignment: throw-in restarts from the events table,
 // joined to the frame axis in SQL (frame_start -> nearest seq)
 async function alignThrowIns({ conn, match, roster, slotByPid, SCALE, FPS, dlog }, { throwsBySlot }) {
   // Forward ASOF match (>=): the frames just before a restart are dead time
   // (ball untracked, compressed out of the seq axis), so matching backward
   // lands where the ball went out, seconds earlier and far from the thrower.
   const r = await conn.query(`
-    SELECT e.player_id, e.against, f.seq
-    FROM (
-      SELECT frame_start, player_id,
-             game_interruption_before = 'throw_in_against' AS against
-      FROM read_csv_auto('events.csv')
-      WHERE event_type = 'player_possession'
-        AND game_interruption_before LIKE 'throw_in%'
-    ) e
+    SELECT e.player_id, e.restart_before_against AS against, f.seq
+    FROM (SELECT event_no, frame_start, player_id, restart_before_against
+          FROM 'events.parquet'
+          WHERE kind = 'possession' AND restart_before = 'throw_in') e
     ASOF JOIN (SELECT DISTINCT frame_id, seq FROM 'frames.parquet') f
       ON f.frame_id >= e.frame_start
-    ORDER BY f.seq`);
+    ORDER BY f.seq, e.event_no`);
   const rows = r.toArray().map(x => x.toJSON())
-    .map(o => ({ seq: Number(o.seq), pid: Number(o.player_id),
-                 against: o.against === true || o.against === 'true' || o.against === 'True' }))
+    .map(o => ({ seq: Number(o.seq), pid: Number(o.player_id), against: o.against === true }))
     .filter(o => slotByPid.get(o.pid) !== undefined);
 
   // the event's player is often the receiver (possession = ball at feet);
@@ -228,13 +222,12 @@ async function mapPossessions({ conn, roster, slotByPid, SCALE, FPS, dlog },
            FROM 'frames.parquet' WHERE player_id != 0
            WINDOW w AS (PARTITION BY player_id ORDER BY seq)),
          ev AS (
-           SELECT player_id, frame_start, frame_end, end_type, start_type,
-                  is_header, high_pass, one_touch, hand_pass, carry,
-                  minute_start, second_start
-           FROM read_csv_auto('events.csv')
-           WHERE event_type = 'player_possession')
-    SELECT e.player_id, e.end_type, e.start_type, e.is_header, e.high_pass,
-           e.one_touch, e.hand_pass, e.carry, e.frame_start, e.frame_end,
+           SELECT event_no, player_id, frame_start, frame_end, end_type, start_type,
+                  header, high, one_touch, hand, carry, clock_s
+           FROM 'events.parquet'
+           WHERE kind = 'possession')
+    SELECT e.player_id, e.end_type, e.start_type, e.header, e.high,
+           e.one_touch, e.hand, e.carry, e.clock_s, e.frame_start, e.frame_end,
            s.frame_id AS fid_start, t.frame_id AS fid_end,
            s.seq AS seq_start, t.seq AS seq_end,
            bs.z AS bz_start, br.z AS bz_end,
@@ -257,7 +250,7 @@ async function mapPossessions({ conn, roster, slotByPid, SCALE, FPS, dlog },
     LEFT JOIN bapex ba ON ba.seq = t.seq
     LEFT JOIN sp ps ON ps.seq = s.seq AND ps.player_id = e.player_id
     LEFT JOIN sp pe ON pe.seq = t.seq AND pe.player_id = e.player_id
-    ORDER BY s.seq`);
+    ORDER BY s.seq, e.event_no`);
   let movingCount = 0, nGhosts = 0, nTurns = 0;
   const lastTouchBySlot = new Map();   // per slot: end seq of his previous possession
   const gkCatches = [];            // keeper receptions, checked for spills below
@@ -293,14 +286,14 @@ async function mapPossessions({ conn, roster, slotByPid, SCALE, FPS, dlog },
         if (!ghostBySlot.has(slot)) ghostBySlot.set(slot, []);
         ghostBySlot.get(slot).push({
           a: seqS, b: Math.max(seqS, seqE), pre: legIn, post: legOut,
-          mm: `${raw.minute_start}:${String(Number(raw.second_start)).padStart(2, '0')}`,
+          mm: clockText(Number(raw.clock_s)),
           // stand a boot's length on his own side of the ball
           x: bwx + (pwx - bwx) / l * 0.35,
           z: bwz + (pwz - bwz) / l * 0.35 });
         nGhosts++;
       }
     }
-    if (tru(raw.carry) && seqE > seqS) {
+    if (raw.carry && seqE > seqS) {
       if (!carryBySlot.has(slot)) carryBySlot.set(slot, []);
       carryBySlot.get(slot).push({ a: seqS, b: seqE });
     }
@@ -313,10 +306,10 @@ async function mapPossessions({ conn, roster, slotByPid, SCALE, FPS, dlog },
     let relAct = null;      // the pushed release act — a scheduled turn may retier it
     if (Number(raw.fid_end) - Number(raw.frame_end) <= 20) {
       let key = null;
-      if (tru(raw.hand_pass)) key = 'gkthrow';
+      if (raw.hand) key = 'gkthrow';
       // high balls get the leap; sub-head-height contact stays a standing
       // header (each player in an aerial duel has its own possession event)
-      else if (tru(raw.is_header))
+      else if (raw.header)
         key = (Number(raw.bz_end) || 0) > 1.9 ? 'header_jump' : 'header';
       else if (raw.end_type === 'shot') {
         // same apex test as lofted passes: a driven strike tops out around
@@ -325,11 +318,10 @@ async function mapPossessions({ conn, roster, slotByPid, SCALE, FPS, dlog },
         if (key === 'shot_loft')
           // match clock (as the moments dropdown shows), not the
           // dead-time-compressed timeline clock
-          dlog(`[events] lofted shot ${raw.minute_start}:`
-            + `${String(Number(raw.second_start)).padStart(2, '0')} `
+          dlog(`[events] lofted shot ${clockText(Number(raw.clock_s))} `
             + `${roster[slot - 1]?.name ?? ''} (apex ${Number(raw.apex).toFixed(1)} m)`);
       }
-      else if (raw.end_type === 'clearance' || tru(raw.high_pass)) key = 'highpass';
+      else if (raw.end_type === 'clearance' || raw.high) key = 'highpass';
       // lofted long balls the flag misses: the tracked flight arcs metres
       // into the air within 1.5 s of the release — a ground pass never
       // clears ~1 m
@@ -404,7 +396,7 @@ async function mapPossessions({ conn, roster, slotByPid, SCALE, FPS, dlog },
     }
     // first touch: cushion the ball facing where it came from. one_touch
     // possessions have no separate touch — the release clip is the touch
-    if (!tru(raw.one_touch) && RECEPTIONS.has(raw.start_type)
+    if (!raw.one_touch && RECEPTIONS.has(raw.start_type)
         && Number(raw.fid_start) - Number(raw.frame_start) <= 20) {
       // double-touch chatter: a touch, a bobble, and the regain inside
       // ~0.8 s log as two possessions and re-trigger the trap one-shot —
@@ -418,7 +410,7 @@ async function mapPossessions({ conn, roster, slotByPid, SCALE, FPS, dlog },
       let key;
       if (gkSlots.has(slot)) {
         key = z > 1.6 ? 'gk_high' : z > 0.9 ? 'gk_trunk' : z > 0.45 ? 'gk_knee'
-            : (raw.start_type.includes('interception') || raw.start_type === 'recovery')
+            : (raw.start_type === 'interception' || raw.start_type === 'recovery')
               ? 'gk_ground' : 'trap';    // a rolled backpass is played, not picked up
       } else {
         key = z > 1.2 ? 'chest' : 'trap';
@@ -463,7 +455,7 @@ async function mapPossessions({ conn, roster, slotByPid, SCALE, FPS, dlog },
       // design, so their baked stride fights a player who takes the touch
       // and keeps going — the planted pose glides until the dribble cycle
       // takes over. The carry locomotion + contact magnet read the touch.
-      if (spec0.moving && tru(raw.carry)) continue;
+      if (spec0.moving && raw.carry) continue;
       const act = { seq: seqS, key: v, release: false, sp: Number(raw.sp_start) || 0,
                     fx: d ? d.x : 0, fz: d ? d.z : 0 };
       push(act);
@@ -491,8 +483,8 @@ async function keeperFumbles({ conn, dlog }, { actionsBySlot }, gkCatches) {
   // right after one is a save attempt, not a handling error
   const shotSeqs = (await conn.query(`
     SELECT t.seq AS seq
-    FROM (SELECT frame_end FROM read_csv_auto('events.csv')
-          WHERE event_type = 'player_possession' AND end_type = 'shot') e
+    FROM (SELECT frame_end FROM 'events.parquet'
+          WHERE kind = 'possession' AND end_type = 'shot') e
     ASOF JOIN (SELECT DISTINCT frame_id, seq FROM 'frames.parquet') t
       ON t.frame_id >= e.frame_end`)).toArray().map(r => Number(r.toJSON().seq));
   const tr = await conn.query(`
@@ -558,8 +550,8 @@ async function keeperFumbles({ conn, dlog }, { actionsBySlot }, gkCatches) {
 }
 
 // ---------- challenges: on_ball_engagement -> tackler clip + victim reaction ----------
-// Only rows where the defender reached the ball (direct_regain /
-// direct_disruption / foul_committed). The far more numerous remaining
+// Only rows where the defender reached the ball (regain / disruption /
+// foul). The far more numerous remaining
 // engagements are pressure that achieved nothing; animating them would fire
 // a lunge every few seconds. The engagement's frame_end is the moment the
 // ball changes hands (equals the victim's possession frame_end on every
@@ -574,27 +566,25 @@ async function mapChallenges({ conn, slotByPid, FPS, dlog }, { actionsBySlot }) 
            FROM 'frames.parquet' WHERE player_id != 0
            WINDOW w AS (PARTITION BY player_id ORDER BY seq)),
          ev AS (
-           SELECT player_id, player_in_possession_id, frame_end, end_type,
-                  angle_of_engagement
-           FROM read_csv_auto('events.csv')
-           WHERE event_type = 'on_ball_engagement'
-             AND end_type IN ('direct_regain', 'direct_disruption', 'foul_committed'))
-    SELECT e.player_id, e.player_in_possession_id, e.end_type,
-           e.angle_of_engagement AS ang, e.frame_end,
+           SELECT event_no, player_id, opponent_id, frame_end, end_type, angle
+           FROM 'events.parquet'
+           WHERE kind = 'challenge'
+             AND end_type IN ('regain', 'disruption', 'foul'))
+    SELECT e.player_id, e.opponent_id, e.end_type, e.angle AS ang, e.frame_end,
            f.frame_id AS fid, f.seq AS seq,
            td.s AS sp_tackler, vi.s AS sp_victim
     FROM ev e
     ASOF JOIN fr f ON f.frame_id >= e.frame_end
     LEFT JOIN sp td ON td.seq = f.seq AND td.player_id = e.player_id
-    LEFT JOIN sp vi ON vi.seq = f.seq AND vi.player_id = e.player_in_possession_id
-    ORDER BY f.seq`);
+    LEFT JOIN sp vi ON vi.seq = f.seq AND vi.player_id = e.opponent_id
+    ORDER BY f.seq, e.event_no`);
   let nTackles = 0, nTrips = 0;
   const downs = [];   // foul victims; stand-up time measured from the track below
   for (const raw of er.toArray().map(x => x.toJSON())) {
     // same dead-time guard the possession events use
     if (Number(raw.fid) - Number(raw.frame_end) > 20) continue;
     const seq = Number(raw.seq);
-    const foul = raw.end_type === 'foul_committed';
+    const foul = raw.end_type === 'foul';
 
     // tackler: shape from the feed's engagement angle, tier from tracked
     // pace — see the ACTION_CLIPS note on why technique is not available.
@@ -615,13 +605,13 @@ async function mapChallenges({ conn, slotByPid, FPS, dlog }, { actionsBySlot }) 
       // leaving the authored reach on empty air)
       actionsBySlot.get(tSlot).push(
         { seq, key, release: false, prio: 1, sp: s, fx: 0, fz: 0,
-          vSlot: slotByPid.get(Number(raw.player_in_possession_id)) });
+          vSlot: slotByPid.get(Number(raw.opponent_id)) });
       nTackles++;
     }
 
     // victim: a foul puts the player down (and they stay down); a clean
     // dispossession only knocks them off balance.
-    const vSlot = slotByPid.get(Number(raw.player_in_possession_id));
+    const vSlot = slotByPid.get(Number(raw.opponent_id));
     if (vSlot !== undefined) {
       const s = Number(raw.sp_victim) || 0;
       const tierName = s > tierSpeeds.sprint ? 'run'
@@ -630,7 +620,7 @@ async function mapChallenges({ conn, slotByPid, FPS, dlog }, { actionsBySlot }) 
       if (!actionsBySlot.has(vSlot)) actionsBySlot.set(vSlot, []);
       const va = { seq, key, release: false, prio: 1, sp: s, fx: 0, fz: 0 };
       actionsBySlot.get(vSlot).push(va);
-      if (foul) downs.push({ pid: Number(raw.player_in_possession_id), seq, act: va });
+      if (foul) downs.push({ pid: Number(raw.opponent_id), seq, act: va });
       nTrips++;
     }
   }
@@ -681,14 +671,13 @@ async function mapChallenges({ conn, slotByPid, FPS, dlog }, { actionsBySlot }) 
 async function glueGoals({ conn, match, slotByPid, SCALE, HALF_L, FPS, dlog }, { goalGlues }) {
   const gq = await conn.query(`
     WITH fr AS (SELECT DISTINCT frame_id, seq FROM 'frames.parquet'),
-         g AS (SELECT frame_end, x_end, y_end, attacking_side, player_id
-               FROM read_csv_auto('events.csv')
-               WHERE event_type = 'player_possession' AND end_type = 'shot'
-                 AND lower(CAST(lead_to_goal AS VARCHAR)) = 'true'),
-         gs AS (SELECT g.x_end AS xe, g.y_end AS ye, g.attacking_side AS aside,
+         g AS (SELECT frame_end, x_end, y_end, attack_dir, player_id
+               FROM 'events.parquet'
+               WHERE kind = 'possession' AND end_type = 'shot' AND goal),
+         gs AS (SELECT g.x_end AS xe, g.y_end AS ye, g.attack_dir AS adir,
                        g.player_id AS pid, f.seq AS gseq
                 FROM g ASOF JOIN fr f ON f.frame_id >= g.frame_end)
-    SELECT gs.gseq AS gseq, gs.xe AS xe, gs.ye AS ye, gs.aside AS aside, gs.pid AS pid,
+    SELECT gs.gseq AS gseq, gs.xe AS xe, gs.ye AS ye, gs.adir AS adir, gs.pid AS pid,
            b.seq AS seq, b.frame_id AS fid, b.x AS x, b.y AS y, b.z AS z,
            CAST(b.detected AS INT) AS det
     FROM gs JOIN (SELECT seq, frame_id, x, y, z, detected FROM 'frames.parquet'
@@ -701,14 +690,14 @@ async function glueGoals({ conn, match, slotByPid, SCALE, HALF_L, FPS, dlog }, {
     if (!byGoal.has(g))
       byGoal.set(g, { xe: r.xe == null ? null : Number(r.xe),
                       ye: r.ye == null ? null : Number(r.ye),
-                      aside: r.aside, pid: Number(r.pid), rows: [] });
+                      adir: Number(r.adir), pid: Number(r.pid), rows: [] });
     byGoal.get(g).rows.push({ seq: Number(r.seq), fid: Number(r.fid),
                               x: Number(r.x), y: Number(r.y), z: Number(r.z),
                               det: Number(r.det) === 1 });
   }
-  const LINE = match.pitch_length / 2;   // provider metres; world line = ±HALF_L after SCALE
+  const LINE = match.pitch_length / 2;   // pitch metres; world line = ±HALF_L after SCALE
   let nFallback = 0;
-  for (const [gseq, { xe, ye, aside, pid, rows }] of byGoal) {
+  for (const [gseq, { xe, ye, adir, pid, rows }] of byGoal) {
     // consider only the frames before the dead-time cut (celebration and
     // kickoff walk are compressed out of the timeline)
     let end = rows.length;
@@ -762,18 +751,16 @@ async function glueGoals({ conn, match, slotByPid, SCALE, HALF_L, FPS, dlog }, {
                && Math.abs(xe) <= LINE && Math.abs(ye) <= match.pitch_width / 2 + 2) {
       // Event-anchored fallback: the tracked flight is unusable (broadcast
       // cut away, extrapolated ball is fiction). The event row still knows
-      // where the strike happened — but in coordinates NORMALIZED to the
-      // shooter's direction of play (the whole events feed is: every shot
-      // ends at positive x). side maps them back onto the pitch — a 180°
-      // rotation, so BOTH axes flip for a right-to-left attack (verified
-      // against interception pairs seen from both teams' frames). The
+      // where the strike happened, in pitch metres (the converter has
+      // turned the provider's attack-relative coordinates onto the pitch),
+      // and attack_dir says which goal line it was heading for. The
       // scorer's track is back-filled from the event, so his rig stands
       // there; the ball arcs to his feet (entry trace in the render loop),
       // sits through a short wind-up, then flies in. Raw mode shows the
       // fiction verbatim.
-      side = aside === 'right_to_left' ? -1 : 1;
-      start = { seq: gseq, x: side * xe, y: side * ye, z: 0.2, evAnchored: true };
-      restYP = Math.max(-3.2, Math.min(3.2, side * ye));
+      side = adir;
+      start = { seq: gseq, x: xe, y: ye, z: 0.2, evAnchored: true };
+      restYP = Math.max(-3.2, Math.min(3.2, ye));
       kick = gseq;
       from = Math.max(0, gseq - 8);   // ball waits at his feet through the wind-up
       nFallback++;
