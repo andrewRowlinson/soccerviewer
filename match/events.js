@@ -234,7 +234,7 @@ async function mapPossessions({ conn, roster, slotByPid, SCALE, FPS, dlog },
            bs.z AS bz_start, br.z AS bz_end,
            br.x AS rx0, br.y AS ry0, br2.x AS rx1, br2.y AS ry1,
            bi.x AS ix0, bi.y AS iy0, bi2.x AS ix1, bi2.y AS iy1,
-           ps.s AS sp_start, pe.s AS sp_end,
+           ps.s AS sp_start, pe.s AS sp_end, pm.s AS sp_mid,
            mp.x AS mpx, mp.y AS mpy,
            ba.apex AS apex
     FROM ev e
@@ -251,6 +251,7 @@ async function mapPossessions({ conn, roster, slotByPid, SCALE, FPS, dlog },
     LEFT JOIN bapex ba ON ba.seq = t.seq
     LEFT JOIN sp ps ON ps.seq = s.seq AND ps.player_id = e.player_id
     LEFT JOIN sp pe ON pe.seq = t.seq AND pe.player_id = e.player_id
+    LEFT JOIN sp pm ON pm.seq = s.seq + 6 AND pm.player_id = e.player_id
     ORDER BY s.seq, e.event_no`);
   let movingCount = 0, nGhosts = 0, nTurns = 0;
   const lastTouchBySlot = new Map();   // per slot: end seq of his previous possession
@@ -355,9 +356,16 @@ async function mapPossessions({ conn, roster, slotByPid, SCALE, FPS, dlog },
     // turn → pass. Only truly stationary possessions qualify: the facing
     // estimate (he holds the reception facing between touches) is only
     // trustworthy when he never moved. Short possessions keep the
-    // existing trap-and-turn path.
+    // existing trap-and-turn path. Standing means under 1.2 m/s at the
+    // reception, where the turn anchors (0.6 s later) and at the release:
+    // a man walking through the reception, or walking out of it, turns on
+    // his stride by the yaw slew, not with a planted turn clip (the mined
+    // turners were all under 1.5 m/s; a standing turn under a walking
+    // track slid him across the turf, 1886347 at 0:47).
+    const STAND = 1.2;
     if (!gkSlots.has(slot) && seqE - seqS > 12
-        && !(Number(raw.sp_start) > 2) && !(Number(raw.sp_end) > 2)) {
+        && !(Number(raw.sp_start) > STAND) && !(Number(raw.sp_end) > STAND)
+        && !(Number(raw.sp_mid) > STAND)) {
       const din = (raw.ix0 != null && raw.ix1 != null)
         ? wdir(raw.ix0 - raw.ix1, raw.iy0 - raw.iy1) : null;  // faces arrival
       const out = (raw.rx0 != null && raw.rx1 != null)

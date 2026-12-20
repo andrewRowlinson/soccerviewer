@@ -350,7 +350,7 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
     pl.action = pl.mixer.clipAction(clipOf[key]);
     pl.action.setLoop(THREE.LoopOnce);
     pl.action.clampWhenFinished = true;
-    pl.action.reset().play();
+    pl.action.reset().setEffectiveWeight(1).play();   // (reset() keeps a weight setBlend left on it)
     pl.clipKey = key;
   }
 
@@ -373,7 +373,10 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
         next.setLoop(THREE.LoopOnce);
         next.clampWhenFinished = true;
       }
-      next.reset().play();
+      // the mixer caches one action per clip, and reset() keeps its weight:
+      // a clip last used as a blended neighbour (setBlend, a few per cent)
+      // would fade in to that and leave the body in the bind pose
+      next.reset().setEffectiveWeight(1).play();
       pl.action.crossFadeTo(next, fade, false);
       pl.action = next; pl.clipKey = key;
     }
