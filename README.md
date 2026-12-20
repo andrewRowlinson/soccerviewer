@@ -32,6 +32,18 @@ npm start          # open @ http://localhost:8323
 
 `npm` comes with Node.js, install Node from [nodejs.org/en/download](https://nodejs.org/en/download).
 
+While editing, `npm run dev` serves the source at http://localhost:8322 and reloads the page as files change.
+
+## Publish the site
+
+The live site is the `gh-pages` branch, built from whatever commit is checked out. Commit your changes on `main` (and push them), then:
+
+```bash
+scripts/deploy-pages.sh
+```
+
+The script builds the committed HEAD, commits the result to `gh-pages` and pushes it; there is nothing to run afterwards. It refuses to run with uncommitted changes (set `ALLOW_DIRTY=1` to publish HEAD and ignore them), and it needs `node_modules` and the DuckDB extensions from `npm ci`.
+
 ## Controls
 
 | key or button | what it does |
