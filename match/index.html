@@ -127,7 +127,8 @@ import { loadEvents, emptyEvents } from './events.js';
 import { createTracking } from './tracking.js';
 import { createScene } from './scene.js';
 import { createEffects } from './effects.js';
-import { normHex, inkOn, ringOf, numberInk, kitTexture, computeKits } from './kits.js';
+import { createUI } from './ui.js';
+import { inkOn, numberInk, kitTexture } from './kits.js';
 import { ICON_TRACKED, ICON_POSITION, ICON_POSED, trackedTex, posedTex, guessTex,
          makeIcon, makeClipSprite, drawClipSprite, makeNameSprite } from './markers.js';
 import { CLIPS, ACTION_CLIPS, CONTACT_POINT, RUNGS, IDLE_OUT, IDLE_IN, JOG_MIN_RATE,
@@ -177,41 +178,6 @@ const FPS = match.fps, N = match.n_frames;
 const pitch = createPitch({ length: match.pitch_length, width: match.pitch_width });
 const { SCALE, HALF_L, HALF_W, toWorld } = pitch;
 
-// the score as it stood, [{seq, h, a}], from the feed's per-possession
-// count (moments.js). Declared here because the HUD paints before the
-// events are read; the events' own list replaces it once they are.
-let scoreSteps = [];
-
-// Painted immediately from the feed's colours to avoid a flash of plain
-// text during boot; renderTeams() re-paints from `kits` once those exist.
-const teamsEl = document.getElementById('teams');
-let scoreEl = null;
-function paintTeams(homeShirt, homeInk, awayShirt, awayInk, onPick) {
-  const pill = (name, bg, ink, team) => {
-    const el = document.createElement('span');
-    el.className = 'tm';
-    el.style.background = bg; el.style.color = ink;
-    el.style.setProperty('--ring', ringOf(ink));
-    el.textContent = name;
-    if (onPick) {
-      const inp = document.createElement('input');
-      inp.type = 'color'; inp.value = bg;
-      inp.title = `recolour the ${team === 1 ? 'home' : 'away'} kit`;
-      inp.oninput = () => onPick(team, inp.value);
-      el.append(inp);
-    }
-    return el;
-  };
-  scoreEl = document.createElement('span');
-  scoreEl.className = 'sc';
-  const tail = document.createElement('span');
-  tail.className = 'k';
-  tail.textContent = ` \u00b7 ${match.provider}`;
-  teamsEl.replaceChildren(
-    pill(teamTag(match.home_name), homeShirt, homeInk, 1), scoreEl,
-    pill(teamTag(match.away_name), awayShirt, awayInk, 2), tail);
-}
-
 // team acronyms: the feed's 3-letter codes, from matches.parquet; the
 // meta.json lookup is the fallback for matches converted before schema 2.
 const acrByName = {};
@@ -235,25 +201,12 @@ if (!(match.schema_version >= 2) || !match.home_number)
   console.warn('[kits] this match was converted before the parser carried'
     + " number_color — team colours are being guessed. Re-drop the match's"
     + ' three files (or re-open it from the opendata list) to fix.');
-// normHex, not the raw feed value: these land in style.background, which
-// accepts url(), so an unvalidated jersey_color from an untrusted
-// match.json would be an outbound request as soon as the HUD paints.
-paintTeams(normHex(match.home_kit) || '#204080', normHex(match.home_number) || '#ffffff',
-           normHex(match.away_kit) || '#ffffff', normHex(match.away_number) || '#000000');
 
-// The score as it stood at `seq`, not the final result, which would give
-// away every goal before it happens.
-let lastScoreSeq = -1;
-function showScore(seq, force) {
-  if (!scoreEl) return;
-  if (seq === lastScoreSeq && !force) return;
-  lastScoreSeq = seq;
-  // 0-0 until the events are parsed, never the final score
-  let h = 0, a = 0;
-  for (const st of scoreSteps) { if (st.seq > seq) break; h = st.h; a = st.a; }
-  scoreEl.textContent = `${h}\u2013${a}`;
-}
-showScore(-1, true);
+// ---------- the text and controls over the picture (ui.js) ----------
+// The team pills paint now, from the feed's colours, so the HUD never shows
+// plain text during boot; the score stays 0-0 until the events are read.
+// ui also owns the playhead the render loop advances, and the kits in use.
+const ui = createUI({ match, roster, N, FPS, params: PARAMS, teamTag, dlog });
 
 // slot 0 = ball, then roster order
 const slotByPid = new Map([[0, 0]]);
@@ -274,25 +227,9 @@ try {
 } catch (e) { console.warn('events unavailable:', e); }
 const { throwsBySlot, actionsBySlot, possessionSpans, spansBySlot, carryBySlot,
         ghostBySlot, goalGlues, moments } = events;
-scoreSteps = events.scoreSteps;   // the HUD score reads the running score from here on
+ui.scoreSteps = events.scoreSteps;   // the HUD score reads the running score from here on
 
-// ---- jump-to-moment menu (moments.js lists the entries) ----
-const jumpEl = document.getElementById('jump');
-for (const [key, title] of [['goal', 'Goals'], ['shot', 'Shots'],
-                            ['corner', 'Corners'],
-                            ['fk', 'Free kicks · ★ delivered deep']]) {
-  if (!moments[key].length) continue;
-  const og = document.createElement('optgroup');
-  og.label = title;
-  for (const m of moments[key]) {
-    const o = document.createElement('option');
-    o.value = m.seq; o.textContent = m.label;
-    if (m.pre) o.dataset.pre = m.pre;
-    og.appendChild(o);
-  }
-  jumpEl.appendChild(og);
-}
-jumpEl.hidden = jumpEl.children.length <= 1;
+ui.fillMoments(moments);             // the moments menu
 
 // ---------- tracked positions, in windows ahead of the playhead (tracking.js) ----------
 const status = document.getElementById('status');
@@ -530,21 +467,6 @@ function tickHeli(dt, sought, onBall, camMid) {
   heliLock.copy(controls.target);
 }
 
-// the app root, not the origin root: on a project Pages site '/' is the
-// user's github.io root, not this app
-document.getElementById('homeBtn').onclick = () =>
-  location.href = new URL('..', location.href).href;
-
-// ---------- help overlay ----------
-const helpEl = document.getElementById('help');
-document.getElementById('helpBtn').onclick = () => helpEl.classList.add('on');
-helpEl.onclick = e => { if (e.target === helpEl) helpEl.classList.remove('on'); };
-addEventListener('keydown', e => {
-  if (e.key === 'Escape') helpEl.classList.remove('on');
-  if (e.key === '?') helpEl.classList.toggle('on');
-});
-
-
 trace('duckdb + metadata ready');
 const loader = new GLTFLoader();
 // imported (not public/) assets: Vite content-hashes the built filenames,
@@ -770,23 +692,6 @@ const allActions = [...actionsBySlot.entries()]
 // "names" toggle: player name sprites above the head, using the same
 // camera-facing sprite setup as the status icons, stacked above the ▼/×.
 // Off by default (22 labels is clutter); sprites build lazily on first toggle.
-let namesOn = false;
-const namesBox = document.getElementById('names');
-namesBox.onchange = () => { namesOn = namesBox.checked; };
-// 'clips' debug overlay (press C): live clip key + playback rate + smoothed
-// pace above every head — naming WHICH animation is acting up beats guessing
-// from the pose. Sprite canvases redraw only when their text changes.
-let clipsOn = false;
-addEventListener('keydown', e => {
-  if (e.key.toLowerCase() === 'c' && !e.metaKey && !e.ctrlKey && !e.altKey
-      && !/INPUT|SELECT|BUTTON/.test(e.target.tagName))
-    clipsOn = !clipsOn;
-});
-// the kits in use, { 1: { shirt, gk }, 2: { shirt, gk } } by team id (kits.js
-// picks the keeper strips); ?home= / ?away= and the HUD swatches override
-let kits = computeKits(
-  normHex(PARAMS.get('home')) || normHex(match.home_kit) || '#204080',
-  normHex(PARAMS.get('away')) || normHex(match.away_kit) || '#ffffff');
 
 // keepers wear a monochrome strip of their own colour; outfielders the team's.
 // hands band: white gloves for keepers, skin tone (#927265, matching the
@@ -801,7 +706,7 @@ function applyKits() {
       pl.nameSprite.material.dispose();
       pl.nameSprite = null;
     }
-    const k = kits[pl.teamId];
+    const k = ui.kits[pl.teamId];
     const shirt = pl.gk ? k.gk : k.shirt;
     // keepers wear their own strip, so only outfielders use the feed's
     // number colour
@@ -928,55 +833,8 @@ window.__viewer.players = players;
   }, e => console.error('[pose]', e));
 }
 
-let renderTeams = () => {};
-// kit swatches: clicking a team name opens the colour input sitting
-// invisibly on top of it; each side is set independently
-{
-  renderTeams = () => paintTeams(
-    kits[1].shirt, numberInk(match, 1, kits[1].shirt),
-    kits[2].shirt, numberInk(match, 2, kits[2].shirt),
-    (team, value) => {
-      kits = computeKits(team === 1 ? value : kits[1].shirt,
-                         team === 2 ? value : kits[2].shirt);
-      applyKits();
-      renderTeams();
-      showScore(lastScoreSeq, true);   // the fresh score span needs filling
-    });
-  renderTeams();
-}
-
-// hover tooltip: nearest projected rig within ~22 px. Cheaper than
-// raycasting skinned meshes, and works at pitch zoom where a player is
-// smaller than the pointer.
-{
-  const tip = document.getElementById('tip');
-  const v = new THREE.Vector3();
-  renderer.domElement.addEventListener('pointermove', e => {
-    let best = null, bestD = 22 ** 2;
-    for (const pl of players) {
-      if (!pl.rig.visible) continue;
-      v.copy(pl.rig.position); v.y += 1.0;      // chest height
-      v.project(camera);
-      if (v.z > 1) continue;                     // behind the camera
-      const sx = (v.x * 0.5 + 0.5) * innerWidth;
-      const sy = (-v.y * 0.5 + 0.5) * innerHeight;
-      const d = (sx - e.clientX) ** 2 + (sy - e.clientY) ** 2;
-      if (d < bestD) { bestD = d; best = pl; }
-    }
-    if (best) {
-      // tooltip takes the kit colour so the team is visible at a glance
-      const shirt = best.gk ? kits[best.teamId].gk : kits[best.teamId].shirt;
-      tip.style.display = 'block';
-      tip.style.left = (e.clientX + 14) + 'px';
-      tip.style.top = (e.clientY + 10) + 'px';
-      tip.style.background = shirt;
-      tip.style.color = best.gk ? inkOn(shirt) : numberInk(match, best.teamId, shirt);
-      tip.textContent =
-        `${best.number != null ? '#' + best.number + ' ' : ''}${best.name ?? ''}`;
-    } else tip.style.display = 'none';
-  });
-  renderer.domElement.addEventListener('pointerleave', () => tip.style.display = 'none');
-}
+// the kit swatches and the hover tooltip need the players (ui.js)
+ui.bindPlayers({ players, camera, canvas: renderer.domElement, applyKits });
 
 // players fade in over 0.4 s when tracking (re)acquires them; popping reads
 // as a glitch. Status icon above the head: ▼ = camera-detected, yellow ? =
@@ -1015,9 +873,9 @@ function showPlayer(pl, det, dt) {
   pl.icoTracked.scale.set(is, is, 1);
   pl.icoPosed.scale.set(is, is, 1);
   pl.icoGuess.scale.set(is, is, 1);
-  if (namesOn) {
+  if (ui.names) {
     if (!pl.nameSprite) {
-      const shirt = pl.gk ? kits[pl.teamId].gk : kits[pl.teamId].shirt;
+      const shirt = pl.gk ? ui.kits[pl.teamId].gk : ui.kits[pl.teamId].shirt;
       pl.nameSprite = makeNameSprite(pl, shirt, pl.gk ? inkOn(shirt) : numberInk(match, pl.teamId, shirt));
       pl.rig.add(pl.nameSprite);
     }
@@ -1026,7 +884,8 @@ function showPlayer(pl, det, dt) {
     const ns = Math.max(1, dist / 50);
     pl.nameSprite.scale.set(1.15 * ns, 0.29 * ns, 1);
   } else if (pl.nameSprite) pl.nameSprite.visible = false;
-  if (clipsOn) {
+  if (ui.clips) {
+    const frame = ui.frame;
     // one-shot window readout: k = the act's anchor frame, d = frames since
     // contact, w = its pre/post window. Successive acts show a changing k;
     // a single act cannot outlive d > +post.
@@ -1078,105 +937,8 @@ function setClip(pl, key, rate, fade = 0.18) {
 }
 
 // ---------- playback ----------
-// raw mode (checkbox, or ?raw=1): tracked data verbatim. Clips still play,
-// but all reconstruction position edits are off (ball leash / strike pull /
-// throw glue, feet pinning, thrower snap-to-spot). Untracked throwers are
-// still reconstructed — raw has no data there.
-let RAW = new URLSearchParams(location.search).has('raw');
-let CAM_ON = false;
-const camBox = document.getElementById('cam');
-camBox.onchange = () => { CAM_ON = camBox.checked; };
-const rawBox = document.getElementById('raw');
-rawBox.checked = RAW;
-rawBox.onchange = () => {
-  RAW = rawBox.checked;
-  dlog('[raw]', RAW ? 'reconstruction position edits disabled' : 'reconstruction back on');
-};
-let frame = 0, playing = false, speed = 1;
-window.__viewer.frame = () => frame;   // for the __viewer.probe() debug helper
-let justSought = false;   // frame was set by scrub/jump, not playback
-const playBtn = document.getElementById('play');
-const scrub = document.getElementById('scrub');
-scrub.max = N - 1;
-const togglePlay = () => { playing = !playing; playBtn.textContent = playing ? '❚❚' : '▶'; };
-playBtn.onclick = togglePlay;
-// spacebar = play/pause, unless a control has focus (space activates it)
-window.addEventListener('keydown', e => {
-  if (e.code !== 'Space') return;
-  if (/INPUT|SELECT|BUTTON/.test(e.target.tagName)) return;
-  e.preventDefault();
-  togglePlay();
-});
-document.getElementById('speed').onchange = e => speed = parseFloat(e.target.value);
-scrub.oninput = e => { frame = parseInt(e.target.value); justSought = true; };
-// ← → and the ‹ › buttons drive the timeline: a tap steps to the previous /
-// next whole frame, a hold (past a tap's length) runs it backwards or
-// forwards at the playback speed and stops on release. Play is paused first,
-// so the two never fight; the moments and speed menus keep their own arrows.
-const TAP_MS = 200;
-let held = null;                    // { dir, at, ran } while an arrow or button is down
-const stepTo = f => {
-  frame = Math.min(Math.max(f, 0), N - 1);
-  scrub.value = Math.floor(frame);
-};
-const press = dir => {
-  if (playing) togglePlay();
-  held = { dir, at: performance.now(), ran: false };
-};
-const release = () => {
-  if (!held) return;
-  if (!held.ran) {                  // a tap: one whole frame, snapped like a seek
-    stepTo(held.dir > 0 ? Math.floor(frame) + 1 : Math.ceil(frame) - 1);
-    justSought = true;
-  }
-  held = null;
-};
-window.addEventListener('keydown', e => {
-  const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-  if (!dir || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.target?.tagName === 'SELECT') return;
-  e.preventDefault();
-  press(dir);
-});
-window.addEventListener('keyup', e => {
-  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') release();
-});
-addEventListener('blur', () => { held = null; });   // released outside the window
-// the buttons: pointerdown is prevented so they never take focus (the
-// spacebar stays play/pause) and the pointer is captured so a release off
-// the button still counts
-for (const [id, dir] of [['back', -1], ['fwd', 1]]) {
-  const b = document.getElementById(id);
-  b.addEventListener('pointerdown', e => {
-    e.preventDefault();
-    try { b.setPointerCapture(e.pointerId); } catch {}
-    press(dir);
-  });
-  b.addEventListener('pointerup', release);
-  b.addEventListener('pointercancel', () => { held = null; });
-}
-const jumpSel = document.getElementById('jump');
-let pendingCenter = null;   // frame at which to glide the camera onto the play
-jumpSel.onchange = () => {
-  const s = parseInt(jumpSel.value);
-  if (!isNaN(s)) {
-    // ~2.5 s of build-up by default; set pieces carry a longer pre-roll
-    // (data-pre) so the setup is visible
-    const pre = parseInt(jumpSel.selectedOptions[0]?.dataset.pre) || 25;
-    frame = Math.max(0, s - pre);
-    scrub.value = Math.floor(frame);
-    justSought = true;
-    pendingCenter = Math.floor(frame);
-    if (!playing) togglePlay();           // a jump implies play
-  }
-  jumpSel.value = '';                     // so the same moment can be re-picked
-  jumpSel.blur();                         // give spacebar back to play/pause
-};
-const chipEl = document.getElementById('chip');
-let chipSlot = 0;
-const clockEl = document.getElementById('clock');
-const cutEl = document.getElementById('cut');
-let lastFrameId = -1, cutBadgeUntil = 0;
+window.__viewer.frame = () => ui.frame;   // for the __viewer.probe() debug helper
+let lastFrameId = -1;   // source frame_id of the last picture: a jump is a cut
 const clock = new THREE.Clock();
 
 trace('players cloned, fetching window 0');
@@ -1189,17 +951,10 @@ renderer.setAnimationLoop(() => {
   governor.tick(dt);
   applyPan(dt);
   tickSnap(dt);
-  if (playing) {
-    frame = Math.min(frame + dt * FPS * speed, N - 1);
-    scrub.value = Math.floor(frame);
-  } else if (held && performance.now() - held.at > TAP_MS) {
-    held.ran = true;                // a hold: run the timeline the arrow's way
-    stepTo(frame + held.dir * dt * FPS * speed);
-  }
-  // the looping clips run with the timeline: forwards in play, backwards
-  // under a held rewind (a negative step runs a cycle back), still when it
-  // is still. The one-shots are set from the timeline and need no rate.
-  const tlRate = playing ? speed : held?.ran ? held.dir * speed : 0;
+  // the playhead moves first (ui.js): frame is the timeline position this
+  // picture shows, tlRate the rate the looping clips run at
+  const { frame, tlRate } = ui.advance(dt);
+  const RAW = ui.raw;   // raw mode: tracked data verbatim, no reconstruction position edits
   // the ball's size for this frame, from how big a real one would look
   // (last frame's camera and ball): true size once 22 cm span BALL_MIN_PX,
   // enlarged to reach them when they do not, never past 1.6×
@@ -1228,13 +983,10 @@ renderer.setAnimationLoop(() => {
   // a user seek (scrub / moments jump) also crosses a frame gap: it needs
   // the snap, but not the ⏩ badge or the trace arc — nothing was skipped,
   // and the arc would land on a nearby player and read as their touch
-  const sought = justSought; justSought = false;
-  if (lastFrameId >= 0 && Math.abs(curFrameId - lastFrameId) > 15) {
-    cutNow = true;
-    if (!sought) cutBadgeUntil = performance.now() + 1200;
-  }
+  const sought = ui.sought();
+  if (lastFrameId >= 0 && Math.abs(curFrameId - lastFrameId) > 15) cutNow = true;
   lastFrameId = curFrameId;
-  cutEl.style.opacity = performance.now() < cutBadgeUntil ? 1 : 0;
+  ui.cut(cutNow && !sought);
   effects.tickTrace();
   const at = tracking.at;
   // the body-pose driver (pose.js), once its data is open: the loop runs it
@@ -1785,7 +1537,7 @@ renderer.setAnimationLoop(() => {
   // then find the striking part, the wrists and the palms where the data
   // put them, not where the clip had them
   const fid = win.frameIds[i0] + (win.frameIds[i1] - win.frameIds[i0]) * k;
-  const hookCtx = { dt, frameId: fid, playing, speed, players, slotByPid, scene };
+  const hookCtx = { dt, frameId: fid, playing: ui.playing, speed: ui.speed, players, slotByPid, scene };
   if (poseNow) poseNow.apply(hookCtx);
 
   // ---- contact magnet: ball-at-feet ----
@@ -2069,27 +1821,14 @@ renderer.setAnimationLoop(() => {
   effects.tickTrail(ball.position, cutNow);
   effects.updatePulses();
   const spl = span && players[span.slot - 1];
-  if (spl && spl.rig.visible) {
-    effects.showRing(spl.rig.position.x, spl.rig.position.z);
-    // name chip, keyed to the span rather than the frame so the
-    // 10 fps possession flap cannot strobe the CSS fade
-    if (chipSlot !== span.slot) {
-      chipSlot = span.slot;
-      const rp = roster[span.slot - 1];
-      chipEl.textContent =
-        `${rp.number != null ? '#' + rp.number + '  ' : ''}${rp.name ?? ''}`;
-      chipEl.style.borderLeftColor = kits[rp.team_id]?.[rp.gk ? 'gk' : 'shirt'] ?? '#fff';
-      chipEl.classList.add('on');
-    }
-  } else {
-    effects.hideRing();
-    if (chipSlot) { chipSlot = 0; chipEl.classList.remove('on'); }
-  }
+  const onBall = !!(spl && spl.rig.visible);
+  if (onBall) effects.showRing(spl.rig.position.x, spl.rig.position.z);
+  else effects.hideRing();
+  ui.chip(onBall ? span : null);   // the name chip
 
   // a moments jump recenters: once the jump frame renders, glide the camera
   // onto the play keeping its current angle and distance
-  if (pendingCenter !== null && f0 >= pendingCenter) {
-    pendingCenter = null;
+  if (ui.centerDue(f0)) {
     // in tv mode the glide would drag the broadcast camera off its real
     // position; re-seat it and let the footprint do the framing
     if (tvFollow) {
@@ -2102,22 +1841,10 @@ renderer.setAnimationLoop(() => {
     }
   }
 
-  // The feed clock is per-period anchored: P1 stoppage runs past 45:00, then
-  // P2 restarts at exactly 45:00; extra time anchors at 90:00 / 105:00. Show
-  // overruns broadcast-style (45+5:23), and re-anchor defensively in case a
-  // feed restarts periods at zero.
-  const per = win.period[i0];
-  const P_START = [0, 0, 2700, 5400, 6300], P_END = [0, 2700, 5400, 6300, 7200];
-  let s = win.clockS[i0];
-  if (s < (P_START[per] ?? 0)) s += P_START[per];
-  const over = s - (P_END[per] ?? Infinity);
-  clockEl.textContent = (over >= 0
-    ? `${P_END[per] / 60}+${Math.floor(over / 60)}:${String(Math.floor(over % 60)).padStart(2, '0')}`
-    : `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`)
-    + `  (P${per})`;
-  showScore(f0);
+  ui.clock(win.period[i0], win.clockS[i0]);
+  ui.showScore(f0);
   // ---- broadcast camera footprint (effects.js) ----
-  effects.updateFootprint(CAM_ON, win, i0, i1, k);
+  effects.updateFootprint(ui.cam, win, i0, i1, k);
 
   // ---- tv follow: aim and zoom the real camera at what it was framing ----
   // Fixed position, so only the look-at and fov move. The fov is fitted to
