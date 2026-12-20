@@ -5,8 +5,8 @@
 --
 -- One row per player possession (kind 'possession') and per challenge
 -- (kind 'challenge', the feed's on_ball_engagement); passing options and
--- off-ball runs are not kept. event_no is the row's place in the provider's
--- file, a stable tie-break for rows on the same frame.
+-- off-ball runs are not kept. event_no numbers the kept rows in the file's
+-- order, a stable tie-break for rows on the same frame.
 --
 -- Coordinates come out in the pitch frame (metres from the centre spot, x
 -- along the length, y along the width). The feed gives them normalised to
@@ -14,7 +14,9 @@
 -- right-to-left attack is rotated back through 180 degrees: both axes flip.
 -- attack_dir keeps the direction (+1 attacks +x), so attack_dir * x recovers
 -- the attacking frame where a rule needs it. The feed's 'True'/'False'
--- strings become real booleans here, once.
+-- strings (or 'true'/'false', re-saved) become real booleans here, once.
+-- The scores are NULL for a player the roster lacks: his team is unknown,
+-- and guessing it swapped the running score.
 CREATE TABLE events_t AS
 WITH raw AS (
   SELECT row_number() OVER () AS event_no, *
@@ -53,12 +55,12 @@ ev AS (
          coalesce(ends_with(game_interruption_before, '_against'), FALSE) AS restart_before_against,
          regexp_replace(NULLIF(game_interruption_after, ''), '_(for|against)$', '') AS restart_after,
          coalesce(ends_with(game_interruption_after, '_against'), FALSE) AS restart_after_against,
-         coalesce(is_header = 'True', FALSE)    AS header,
-         coalesce(high_pass = 'True', FALSE)    AS high,
-         coalesce(one_touch = 'True', FALSE)    AS one_touch,
-         coalesce(hand_pass = 'True', FALSE)    AS hand,
-         coalesce(carry = 'True', FALSE)        AS carry,
-         coalesce(lead_to_goal = 'True', FALSE) AS goal,
+         coalesce(lower(is_header) = 'true', FALSE)    AS header,
+         coalesce(lower(high_pass) = 'true', FALSE)    AS high,
+         coalesce(lower(one_touch) = 'true', FALSE)    AS one_touch,
+         coalesce(lower(hand_pass) = 'true', FALSE)    AS hand,
+         coalesce(lower(carry) = 'true', FALSE)        AS carry,
+         coalesce(lower(lead_to_goal) = 'true', FALSE) AS goal,
          CAST(CASE WHEN attacking_side = 'right_to_left' THEN -1 ELSE 1 END AS TINYINT) AS attack_dir,
          CAST(NULLIF(x_start, '') AS DOUBLE) AS xs,
          CAST(NULLIF(y_start, '') AS DOUBLE) AS ys,
@@ -79,7 +81,7 @@ SELECT CAST(e.event_no AS INT) AS event_no,
        e.attack_dir * e.xs AS x_start, e.attack_dir * e.ys AS y_start,
        e.attack_dir * e.xe AS x_end,   e.attack_dir * e.ye AS y_end,
        e.attack_dir, e.angle,
-       CAST(CASE WHEN p.team_id = 1 THEN e.team_score ELSE e.opponent_score END AS TINYINT) AS home_score,
-       CAST(CASE WHEN p.team_id = 1 THEN e.opponent_score ELSE e.team_score END AS TINYINT) AS away_score
+       CAST(CASE WHEN p.team_id IS NULL THEN NULL WHEN p.team_id = 1 THEN e.team_score ELSE e.opponent_score END AS TINYINT) AS home_score,
+       CAST(CASE WHEN p.team_id IS NULL THEN NULL WHEN p.team_id = 1 THEN e.opponent_score ELSE e.team_score END AS TINYINT) AS away_score
 FROM ev e LEFT JOIN players_t p ON p.player_id = e.player_id
 ORDER BY e.event_no;

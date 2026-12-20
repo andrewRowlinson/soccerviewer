@@ -52,6 +52,7 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
           (frame - (ev.seq - THROW_PRE)) / FPS / THROW_SLOW, 0, clipOf.throw.duration - 1e-3);
         pl.mixer.update(0);
       } else {
+        setBlend(pl, null, 0);          // (no walk neighbour frozen under the hold)
         setClip(pl, 'hold', 1);         // ball-in-hands idle (animated)
         pl.mixer.update(dt * tlRate);
       }
@@ -164,6 +165,7 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
         (frame - (ev.seq - THROW_SETUP)) / (THROW_SETUP - THROW_PRE), 0, 1);
       const g = a * a * (3 - 2 * a);
       if (!RAW) pl.rig.position.set(x * (1 - g) + ev.x * g, 0, z * (1 - g) + ev.z * g);
+      setBlend(pl, null, 0);
       setClip(pl, 'hold', 1);           // ball-in-hands idle (animated)
       pl.mixer.update(dt * tlRate);
       const target = ev.yaw;
@@ -179,6 +181,7 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
     // the empty-handed jog
     if (ev && !inThrow) {
       const moving = pl.ema > 0.8;
+      setBlend(pl, null, 0);
       setClip(pl, moving ? 'carry' : 'hold', moving
         ? MathUtils.clamp(pl.ema / CLIPS.carry.speed, 0.4, 1.2) : 1);
       const vl2 = Math.hypot(pl.vx, pl.vz) || 1;
@@ -264,9 +267,14 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
       // re-turns. Folded also when a NON-turn act follows immediately (a
       // carrier turn flowing straight into the pass) — waiting for an
       // act-free frame would let the pass clip start at the pre-turn yaw.
+      // Into the ladder the fold is gradual, over the crossfade (foldLeft,
+      // as the idle turns): the mined ball turns carry the rotation in the
+      // clip, and a one-frame fold under the clamped end pose swung the
+      // body past the turn by its whole angle and back during the fade.
       if (pl.pendingTurn && (!act || !ACTION_CLIPS[act.key].travel)) {
-        pl.yaw += pl.pendingTurn * Math.PI / 180;
-        pl.rig.rotation.y = pl.yaw;
+        const fold = pl.pendingTurn * Math.PI / 180;
+        if (act) { pl.yaw += fold; pl.rig.rotation.y = pl.yaw; }
+        else { pl.foldLeft = fold; pl.foldRate = fold / TURN_FOLD; }
         pl.pendingTurn = 0;
       }
       if (act) {
@@ -415,6 +423,7 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
       if (h.a > f0) break;
       if (f0 > h.b) continue;
       const moving = pl.ema > 0.8;
+      setBlend(pl, null, 0);
       setClip(pl, moving ? 'carry' : 'hold', moving
         ? MathUtils.clamp(pl.ema / CLIPS.carry.speed, 0.4, 1.2) : 1);
       setBlend(pl, null, 0);
@@ -569,6 +578,7 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
           const fold = it.deg * (it.started && !playing ? 0 : u) * Math.PI / 180;
           pl.foldLeft = fold; pl.foldRate = fold / TURN_FOLD;
           pl.idleTurn = null;
+          pl.switchedAt = -Infinity;   // a turn cut short: the lock must not hold its clip over the fold
         } else { key = it.key; turning = true; }
       } else if (key === 'idle' && pl.clipKey === 'idle' && !pl.foldLeft && (tx || tz)) {
         let d = Math.atan2(tx, tz) - pl.yaw;
@@ -594,7 +604,7 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
     const rate = (tier === 'back' && finalKey === 'jog')
         ? -MathUtils.clamp(pace / CLIPS.jog.speed, 0.3, 0.75)
       : finalKey === 'idle' || finalKey.startsWith('turn_') ? 1
-      : SLOW.has(finalKey) ? MathUtils.clamp(pace / CLIPS[finalKey].speed, 0.35, 1.5)
+      : SLOW.has(finalKey) ? MathUtils.clamp(pace / CLIPS[finalKey].speed, 0.35, 1.65)   // (1.65 x the walk's 1.63 m/s reaches WALK_OUT)
       : finalKey === 'jog' || finalKey === 'carryjog' ? MathUtils.clamp(pace / CLIPS[finalKey].speed, JOG_MIN_RATE, 1.5)
       : MathUtils.clamp(pace / (CLIPS[finalKey]?.speed || CLIPS.sprint.speed), 0.8, 1.4);
     // exiting a moving one-shot (a sprinting kick's follow-through): fade
@@ -611,19 +621,24 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
     if (SLOW.has(finalKey) && clipOf.side_l) {
       const main = clipOf[finalKey];
       const cps = finalKey.startsWith('side_') ? rate / (2 * main.duration) : rate / main.duration;
-      pl.gait = ((pl.gait || 0) + dt * tlRate * cps) % 1;
+      pl.gait = ((((pl.gait || 0) + dt * tlRate * cps) % 1) + 1) % 1;   // (a rewind runs the clock back)
       const phase = k => k.startsWith('side_') ? (2 * pl.gait + 0.5) % 1 : pl.gait;
       pl.action.timeScale = 0;
       pl.action.time = phase(finalKey) * main.duration;
+      pl.slowTs = rate;   // the clock's rate for the main, for its fade-out (players.js setClip)
       // the switch lock may hold the main a moment behind the sector
       // pick: the neighbour is then the pick itself
       if (blendKey === finalKey) blendKey = key !== finalKey ? key : null;
       setBlend(pl, blendKey, blendShare);
-      if (pl.blend) pl.blend.action.time = phase(pl.blend.key) * clipOf[pl.blend.key].duration;
+      if (pl.blend) {
+        const bd = clipOf[pl.blend.key].duration;
+        pl.blend.action.time = phase(pl.blend.key) * bd;
+        pl.blendTs = (pl.blend.key.startsWith('side_') ? 2 : 1) * cps * bd;
+      }
     } else setBlend(pl, null, 0);
     if (pl.foldLeft) {
       // the turn clip's yaw into the rig, at the fade's pace
-      const step = Math.sign(pl.foldLeft) * Math.min(Math.abs(pl.foldLeft), Math.abs(pl.foldRate) * dt * tlRate);
+      const step = Math.sign(pl.foldLeft) * Math.min(Math.abs(pl.foldLeft), Math.abs(pl.foldRate) * dt * Math.abs(tlRate));
       pl.yaw += step; pl.foldLeft -= step;
       if (Math.abs(pl.foldLeft) < 1e-4) pl.foldLeft = 0;
     } else if ((tx || tz) && !turning) {   // (0,0) = hold facing — a carrier with no known target
@@ -672,7 +687,7 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
           sp.oz = sp.rig.position.z - tw.z;
           if (closeTo < gp - 0.05 && frame < gg.kick) {
             sp.vx = (gx / gp) * 5.5; sp.vz = (gz / gp) * 5.5;
-            sp.ema = 5.5;              // ladder picks the run cycle, facing follows
+            sp.ema = 5.5; sp.pace = 5.5;   // ladder picks the run cycle, facing follows
           }
         }
       }

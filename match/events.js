@@ -363,9 +363,9 @@ async function mapPossessions({ conn, roster, slotByPid, SCALE, FPS, dlog },
     // turners were all under 1.5 m/s; a standing turn under a walking
     // track slid him across the turf, 1886347 at 0:47).
     const STAND = 1.2;
+    const standing = v => v != null && Number(v) <= STAND;   // (unknown is not standing)
     if (!gkSlots.has(slot) && seqE - seqS > 12
-        && !(Number(raw.sp_start) > STAND) && !(Number(raw.sp_end) > STAND)
-        && !(Number(raw.sp_mid) > STAND)) {
+        && standing(raw.sp_start) && standing(raw.sp_end) && standing(raw.sp_mid)) {
       const din = (raw.ix0 != null && raw.ix1 != null)
         ? wdir(raw.ix0 - raw.ix1, raw.iy0 - raw.iy1) : null;  // faces arrival
       const out = (raw.rx0 != null && raw.rx1 != null)

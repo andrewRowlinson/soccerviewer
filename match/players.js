@@ -261,7 +261,7 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
     rig.add(icoTracked, icoGuess, icoPosed);
     return { rig, mixer, action, bones, icoTracked, icoGuess, icoPosed, clipKey: 'idle',
              slot: pIdx + 1,
-             yaw: 0, ema: 0, pace: 0, cvx: 0, cvz: 0, vx: 0, vz: 0, ox: 0, oz: 0, pendingTurn: 0, switchedAt: -Infinity,
+             yaw: 0, ema: 0, pace: 0, cvx: 0, cvz: 0, vx: 0, vz: 0, ox: 0, oz: 0, pendingTurn: 0, switchedAt: -Infinity, slowTs: 0, blendTs: 0,
              gk: p.gk, retreat: false, turned: false,
              mats, kitMats, kitUniforms, teamId: p.team_id, number: p.number, name: p.name,
              nameSprite: null, wasVisible: false, appearAt: 0, det: 1 };
@@ -347,6 +347,7 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
   function setClipInstant(pl, key) {
     if (pl.clipKey === key) return;
     pl.mixer.stopAllAction();
+    pl.blend = null;   // stopped with the rest: a stale reference would be promoted to main, stopped, by setClip's swap
     pl.action = pl.mixer.clipAction(clipOf[key]);
     pl.action.setLoop(THREE.LoopOnce);
     pl.action.clampWhenFinished = true;
@@ -356,17 +357,21 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
 
   function setClip(pl, key, rate, fade = 0.18) {
     if (pl.clipKey !== key) {
-      if (pl.blend && pl.blend.key === key) {
-        // the blended neighbour becomes the main and the main the
-        // neighbour: at a sector boundary the two already share the result
-        // equally, so the swap is exact and needs no fade (setBlend)
-        const main = pl.blend.action;
-        pl.action.stopFading();
-        pl.blend = { key: pl.clipKey, action: pl.action };
-        main.stopFading().setEffectiveWeight(1);
-        pl.action = main; pl.clipKey = key;
-        pl.action.timeScale = rate;
-        return;
+      const b = pl.blend;
+      if (b && b.key === key) {
+        pl.blend = null;   // promoted either way (the crossfade below would otherwise fade the new main out as a stale neighbour)
+        if (pl.mixer._isActiveAction(b.action) && b.ramp >= 1) {
+          // the blended neighbour becomes the main and the main the
+          // neighbour: at a sector boundary the two already share the result
+          // equally, so the swap is exact and needs no fade (setBlend)
+          const main = b.action;
+          pl.action.stopFading();
+          pl.blend = { key: pl.clipKey, action: pl.action, ramp: 1, last: pl.mixer.time };
+          main.stopFading().setEffectiveWeight(1);
+          pl.action = main; pl.clipKey = key;
+          pl.action.timeScale = rate;
+          return;
+        }
       }
       const next = pl.mixer.clipAction(clipOf[key]);
       if (key === 'throw' || key.startsWith('turn_')) {   // one throw or turn, hold the final pose
@@ -377,6 +382,9 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
       // a clip last used as a blended neighbour (setBlend, a few per cent)
       // would fade in to that and leave the body in the bind pose
       next.reset().setEffectiveWeight(1).play();
+      // a gait-clocked main (timeScale 0, animate.js) fades out walking,
+      // at the rate the clock gave it, not frozen mid-stride
+      if (pl.action.timeScale === 0 && pl.slowTs) pl.action.timeScale = pl.slowTs;
       pl.action.crossFadeTo(next, fade, false);
       pl.action = next; pl.clipKey = key;
     }
@@ -387,22 +395,35 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
   // walk, a sidestep and the backpedal by travel direction). share is its
   // fraction of the result, 0..0.5; the mixer weights the main at 1, so
   // the neighbour's weight is share / (1 - share). Its time is the
-  // caller's (timeScale 0), locked to the main's cycle.
+  // caller's (timeScale 0), locked to the main's cycle. A new neighbour
+  // ramps in over the crossfade's 0.18 s of match time: started at its
+  // share it took half the result on the first frame of a fade into the
+  // walk, and the body popped to the ladder's facing mid-fade (the end of
+  // a turn clip read as a swing past the turn and back).
+  const BLEND_IN = 0.18;
   function setBlend(pl, key, share) {
     const b = pl.blend;
+    // the neighbour fades out at the clock's rate for it (animate.js sets
+    // blendTs), not frozen
+    const release = () => { if (b.action.timeScale === 0 && pl.blendTs) b.action.timeScale = pl.blendTs; b.action.fadeOut(0.18); };
     if (!key || share < 0.005 || key === pl.clipKey) {
-      if (b) { b.action.fadeOut(0.18); pl.blend = null; }
+      if (b) { release(); pl.blend = null; }
       return;
     }
     // (isRunning() is false at timeScale 0: ask the mixer instead)
     if (!b || b.key !== key || !pl.mixer._isActiveAction(b.action)) {
-      if (b) b.action.fadeOut(0.18);
+      if (b) release();
       const action = pl.mixer.clipAction(clipOf[key]);
       action.reset().play();
       action.timeScale = 0;
-      pl.blend = { key, action };
+      pl.blend = { key, action, ramp: 0, last: pl.mixer.time };
     }
-    pl.blend.action.setEffectiveWeight(share / (1 - share));
+    const nb = pl.blend;
+    if (nb.ramp < 1) {   // (mixer.time runs in match time, back under a rewind)
+      nb.ramp = Math.min(1, nb.ramp + Math.abs(pl.mixer.time - nb.last) / BLEND_IN);
+      nb.last = pl.mixer.time;
+    }
+    nb.action.setEffectiveWeight(nb.ramp * share / (1 - share));
   }
 
   return { players, applyKits, showPlayer, hidePlayer, setClip, setClipInstant, setBlend };

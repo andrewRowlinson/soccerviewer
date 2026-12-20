@@ -276,11 +276,16 @@ export async function convertMatch({ matchBytes, trackingBytes, eventsBytes }, o
     if (Number(stats.np) < 2)
       throw new Error('match.json has no players');
 
+    // the events are the extra: a file this SQL cannot read (another
+    // export's columns) costs the events, not the match
     onStep('converting — reading events…');
-    await runSQL(conn, eventsSQL);
+    let eventsOk = true;
+    try { await runSQL(conn, eventsSQL); }
+    catch (e) { eventsOk = false; console.warn('events not converted', e); onStep(`events not read (${e.message.split('\n')[0]}) — tracking only`); }
+    const tables = TABLES.filter(t => t !== 'events' || eventsOk);
 
     onStep('writing parquet…');
-    for (const t of TABLES)
+    for (const t of tables)
       await conn.query(`COPY (SELECT * FROM ${t}_t) TO '${t}.parquet' (FORMAT PARQUET)`);
 
     onStep('caching on this device…');
@@ -294,7 +299,7 @@ export async function convertMatch({ matchBytes, trackingBytes, eventsBytes }, o
       cachedAt: Date.now(),
     };
     const base = ['matches', String(matchId)];
-    for (const t of TABLES)
+    for (const t of tables)
       await writeFile([...base, `${t}.parquet`], await db.copyFileToBuffer(`${t}.parquet`));
     await removeCachedFile(matchId, 'events.csv');   // a match first cached before events.parquet
     await writeFile([...base, 'meta.json'], JSON.stringify(meta));
