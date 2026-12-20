@@ -11,6 +11,7 @@ import * as duckdb from '@duckdb/duckdb-wasm';
 import duckdbWasmUrl from '@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url';
 import duckdbWorkerUrl from '@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url';
 import parserSQL from './skillcorner-parser.sql?raw';
+import { isPoseLine, hasPose } from './pose-store.js';
 
 const APP_ROOT = new URL('..', import.meta.url).href.replace(/\/$/, '');
 
@@ -38,6 +39,9 @@ export async function bootDuckDB() {
 // ---------- content sniffing ----------
 // match.json — ONE JSON object with home_team / players keys
 // tracking   — NDJSON whose lines are objects with frame / ball_data keys
+// pose       — the same lines at 25 fps with a `joints` field per player
+//              (plain NDJSON here; the gzip and zip the files ship as are
+//              opened by pose-store.js, which streams them)
 // events     — CSV whose header row has event_type AND frame_start
 //              (frame_start alone is not enough: phases_of_play.csv has it too)
 const SNIFF_BYTES = 256 * 1024;
@@ -48,12 +52,18 @@ export function identify(bytes) {
     bytes.subarray(0, SNIFF_BYTES)).replace(/^﻿/, '');
   const trimmed = head.trimStart();
   if (trimmed.startsWith('{')) {
-    const firstLine = trimmed.split('\n', 1)[0];
-    try {
-      const o = JSON.parse(firstLine);
-      if (o && typeof o === 'object' && 'frame' in o && 'ball_data' in o)
-        return { kind: 'tracking' };
-    } catch { /* not one-object-per-line — fall through to whole-file JSON */ }
+    // frames, an object per line: the first line with players says which
+    // kind (a match's first frames are empty, nobody on the pitch yet)
+    let frames = false;
+    for (const line of trimmed.split('\n')) {
+      let o;
+      try { o = JSON.parse(line); } catch { break; }   // not one-object-per-line, or the head's cut-off last line
+      if (!(o && typeof o === 'object' && 'frame' in o && 'ball_data' in o)) break;
+      frames = true;
+      if (Array.isArray(o.player_data) && o.player_data.length)
+        return { kind: isPoseLine(o) ? 'pose' : 'tracking' };
+    }
+    if (frames) return { kind: 'tracking' };
     if (bytes.length <= MATCH_JSON_MAX) {
       try {
         const o = JSON.parse(new TextDecoder().decode(bytes));
@@ -133,11 +143,43 @@ export async function cachedMatches() {
       if (handle.kind !== 'directory') continue;
       try {
         const f = await (await handle.getFileHandle('meta.json')).getFile();
-        out.push(JSON.parse(await f.text()));
+        const meta = JSON.parse(await f.text());
+        meta.pose = await hasPose(id);          // converted body-pose data beside the parquet
+        out.push(meta);
       } catch { /* half-written cache entry — ignore */ }
     }
   } catch { /* no cache yet, or no OPFS */ }
   return out.sort((a, b) => (b.cachedAt || 0) - (a.cachedAt || 0));
+}
+
+// the player ids of cached matches, Map(match id -> Set): from meta.json
+// where a conversion wrote them, else from players.parquet (one DuckDB boot
+// for all of them). A body-pose file names no match, so a file dropped on
+// its own is matched to the cached match whose roster holds its players.
+export async function rosterIdsOf(metas) {
+  const out = new Map();
+  const todo = [];
+  for (const m of metas) {
+    if (Array.isArray(m.pids) && m.pids.length) out.set(String(m.id), new Set(m.pids));
+    else todo.push(m);
+  }
+  if (!todo.length) return out;
+  const { db, conn, worker } = await bootDuckDB();
+  try {
+    for (const m of todo) {
+      const bytes = await readCached(m.id, 'players.parquet');
+      if (!bytes) continue;
+      await db.registerFileBuffer('roster.parquet', bytes);
+      const rows = (await conn.query(`SELECT player_id FROM 'roster.parquet'`)).toArray();
+      out.set(String(m.id), new Set(rows.map(r => Number(r.player_id))));
+      await db.dropFile('roster.parquet').catch(() => {});
+    }
+  } finally {
+    await conn.close().catch(() => {});
+    await db.terminate().catch(() => {});
+    worker.terminate();
+  }
+  return out;
 }
 
 export async function deleteCached(matchId) {
@@ -186,6 +228,7 @@ export async function convertMatch({ matchBytes, trackingBytes, eventsBytes }, o
       homeAcr: matchJson.home_team?.acronym, awayAcr: matchJson.away_team?.acronym,
       hs: matchJson.home_team_score, as: matchJson.away_team_score,
       date: matchJson.date_time,
+      pids: matchJson.players.map(p => Number(p.id)).filter(Number.isInteger),   // for matching a pose file dropped later
       cachedAt: Date.now(),
     };
     const base = ['matches', String(matchId)];

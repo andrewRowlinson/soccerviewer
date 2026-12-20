@@ -19,6 +19,7 @@
   #bar { position: fixed; bottom: 0; left: 0; right: 0; display: flex; gap: 10px;
          align-items: center; padding: 10px 14px; background: #0009; }
   #scrub { flex: 1; }
+  .step { padding: 4px 8px; color: #8ab; user-select: none; touch-action: none; }
   #rawlbl, #nameslbl, #camlbl { color: #8ab; white-space: nowrap; cursor: pointer; user-select: none; }
   button, select { font: inherit; background: #2e3540; color: #eee;
                    border: 1px solid #4a5260; border-radius: 6px; padding: 4px 12px; cursor: pointer; }
@@ -67,13 +68,14 @@
        <kbd>drag</kbd> <span class="k">orbit</span> ·
        <kbd>scroll</kbd> <span class="k">zoom</span> ·
        <kbd>right-drag</kbd> <span class="k">pan</span></div>
-  <div><kbd>W A S D</kbd> / <kbd>arrows</kbd> <span class="k">glide across the pitch</span></div>
+  <div><kbd>W A S D</kbd> <span class="k">glide across the pitch</span></div>
+  <div><kbd>←</kbd> <kbd>→</kbd> or <b>‹ ›</b> <span class="k">tap: back / on one frame · hold: rewind / run at the play speed</span></div>
   <div><span style="filter:grayscale(1)">🚁</span> <span class="k">overhead plan that scrolls to follow the play, leading the way the broadcast looked — click again to swap ends; zoom freely, pan to let go</span> ·
        <b>tv</b> <span class="k">broadcast angle</span></div>
   <div><b>moments</b> <span class="k">jump to goals, shots &amp; set pieces</span></div>
   <div><b>raw</b> <span class="k">tracked data verbatim — no ball leash, kicks may miss</span></div>
   <div><b>names</b> <span class="k">label every player; hovering a player names them too</span></div>
-  <div><span style="color:#00F5D4">▼</span> <span class="k">camera saw them</span> ·
+  <div id="helpIcons"><span style="color:#00F5D4">▼</span> <span class="k">camera saw them</span> ·
        <span style="color:#FF7043">×</span> <span class="k">extrapolated guess</span></div>
   <div><span class="k">colour swatches by the team names recolour the kits</span></div>
   <div class="k" style="margin-top:8px">Data stays on this device — nothing you load leaves your browser.</div>
@@ -82,7 +84,9 @@
   background:#000a; padding:4px 14px; border-radius:6px; font-weight:700;
   opacity:0; transition:opacity .2s; pointer-events:none">⏩ stoppage skipped</div>
 <div id="bar">
+  <button id="back" class="step" tabindex="-1" title="back a frame — hold to rewind">‹</button>
   <button id="play">▶</button>
+  <button id="fwd" class="step" tabindex="-1" title="on a frame — hold to run">›</button>
   <select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>
   <select id="jump" hidden><option value="">moments…</option></select>
   <input id="scrub" type="range" min="0" value="0" step="1">
@@ -92,6 +96,8 @@
     <input id="names" type="checkbox"> names</label>
   <label id="camlbl" title="dim what the broadcast camera could not see — those players are extrapolated guesses">
     <input id="cam" type="checkbox"> camera</label>
+  <label id="poselbl" style="display:none" title="spheres at the joints the pose file gives — hands, feet, pelvis, head… — the ones driving the bones">
+    <input id="pose" type="checkbox"> pose</label>
 </div>
 <div id="views">
   <button id="homeBtn" title="all matches — back to the landing page">⌂</button>
@@ -425,9 +431,10 @@ try {
   // (ball untracked, compressed out of the seq axis), so matching backward
   // lands where the ball went out, seconds earlier and far from the thrower.
   const r = await conn.query(`
-    SELECT e.player_id, f.seq
+    SELECT e.player_id, e.against, f.seq
     FROM (
-      SELECT frame_start, player_id
+      SELECT frame_start, player_id,
+             game_interruption_before = 'throw_in_against' AS against
       FROM read_csv_auto('events.csv')
       WHERE event_type = 'player_possession'
         AND game_interruption_before LIKE 'throw_in%'
@@ -436,13 +443,16 @@ try {
       ON f.frame_id >= e.frame_start
     ORDER BY f.seq`);
   const rows = r.toArray().map(x => x.toJSON())
-    .map(o => ({ seq: Number(o.seq), pid: Number(o.player_id) }))
+    .map(o => ({ seq: Number(o.seq), pid: Number(o.player_id),
+                 against: o.against === true || o.against === 'true' || o.against === 'True' }))
     .filter(o => slotByPid.get(o.pid) !== undefined);
 
   // the event's player is often the receiver (possession = ball at feet);
   // the thrower is the same-team player nearest the touchline crossing at
-  // the restart
+  // the restart — or the other side's when the first possession after the
+  // throw is an interception (throw_in_against)
   const teamByPid = new Map(roster.map(p => [p.player_id, p.team_id]));
+  const teamIds = [...new Set(teamByPid.values())];
   // The event frame can be a second or more after the actual release (the
   // ball is then already metres downfield), so look back for the release:
   // the first frame where the ball is moving fast and still near the thrower
@@ -468,7 +478,8 @@ try {
     const b0 = ballAtSeq.get(o.seq);
     if (!b0) continue;
     const side = Math.sign(b0.y) || 1;
-    const team = teamByPid.get(o.pid);
+    const own = teamByPid.get(o.pid);
+    const team = o.against ? teamIds.find(t => t !== own) : own;
     let thrower = null, best = Infinity;
     for (const c of posBySeq.get(o.seq) || []) {
       if (teamByPid.get(c.pid) !== team) continue;
@@ -502,7 +513,9 @@ try {
       if (Math.hypot(dx, dz) > 2) yaw = Math.atan2(dx, dz);
       break;
     }
-    throwsBySlot.get(slot).push({ seq, x: spot.x, z: spot.z, yaw });
+    // fid: the tracking frame at the release, for the pose driver to read
+    // the thrower's own hands there (it refines seq into seqR: see pose.js)
+    throwsBySlot.get(slot).push({ slot, seq, fid: ballAtSeq.get(seq).frame, x: spot.x, z: spot.z, yaw });
   }
   dlog('[events]', [...throwsBySlot.values()].flat().length,
               'throw-ins aligned & snapped to the touchline');
@@ -1506,8 +1519,9 @@ function fit() {
   renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
 }
 fit(); addEventListener('resize', fit);
+const hooks = [];   // per-frame extensions, called after the ball logic, before the render
 window.__viewer = { scene, camera, controls, renderer, throwsBySlot, slotByPid,
-                    actionsBySlot, possessionSpans, ghostBySlot };
+                    actionsBySlot, possessionSpans, ghostBySlot, hooks };
 // animation-state probe: __viewer.probe(playerId) — what is this rig doing
 // RIGHT NOW (clip, playback rate, smoothed pace, active one-shot)? Fill in
 // players/frame getters where they exist; wired fully once players build.
@@ -1530,11 +1544,12 @@ window.__viewer.probe = pid => {
              f != null && f >= g.a - g.pre && f <= g.b + g.post) };
 };
 
-// arrow keys / WASD pan camera + target across the pitch (camera-relative)
+// W A S D pan camera + target across the pitch (camera-relative). The arrows
+// drive the timeline instead (see the play controls)
 const keys = new Set();
 addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
-  if (['arrowup','arrowdown','arrowleft','arrowright','w','a','s','d'].includes(k)) {
+  if (['w','a','s','d'].includes(k)) {
     keys.add(k); e.preventDefault();
     // a pan drops follow modes, like a drag: otherwise the pan and the
     // follow fight over the target
@@ -1552,10 +1567,10 @@ function applyPan(dt) {
   panRight.set(-panFwd.z, 0, panFwd.x);
   const step = Math.max(camera.position.y, 5) * 0.9 * dt;  // faster when zoomed out
   const move = new THREE.Vector3();
-  if (keys.has('arrowup') || keys.has('w')) move.add(panFwd);
-  if (keys.has('arrowdown') || keys.has('s')) move.sub(panFwd);
-  if (keys.has('arrowright') || keys.has('d')) move.add(panRight);
-  if (keys.has('arrowleft') || keys.has('a')) move.sub(panRight);
+  if (keys.has('w')) move.add(panFwd);
+  if (keys.has('s')) move.sub(panFwd);
+  if (keys.has('d')) move.add(panRight);
+  if (keys.has('a')) move.sub(panRight);
   move.multiplyScalar(step);
   camera.position.add(move);
   controls.target.add(move);
@@ -1790,7 +1805,8 @@ trace('glbs loaded');
 
 // the MakeHuman body (player.glb: skin, kit, eyes, hair, brows, lashes,
 // boots and keeper gloves) replaces the generated clips.glb body. Both files
-// carry the same 13-bone GRF skeleton with the same bone orientations, but
+// carry the 13-bone GRF skeleton with the same bone orientations (the body
+// adds a head bone, grafted below), but
 // player.glb's rest pose has the joints where the MakeHuman body has them
 // (shoulders at the shoulders, not the trapezius; natural torso and leg
 // lengths), so the body's rest skeleton is adopted here: bone offsets and
@@ -1846,6 +1862,34 @@ let bodyMeasure;                          // bind-pose measurements for the shad
       if (i >= 0) s.boneInverses[i] = inverse;
     }
   });
+
+  // bones the body has and the clips lack (the head, a child of the neck):
+  // graft each onto the clips skeleton at the body's rest matrix, parents
+  // first. No clip carries a track for it, so it keeps that rest and every
+  // clip plays as before; pose data or a look-at can turn it later
+  for (const [si, sb] of sculptSkel.bones.entries()) {
+    if (boneIndex.has(sb.name)) continue;
+    const parent = sb.parent && boneIndex.has(sb.parent.name) && skeleton.bones[boneIndex.get(sb.parent.name)];
+    if (!parent) { console.warn(`player.glb bone ${sb.name}: parent not in clips.glb, skipped`); continue; }
+    const bone = new THREE.Bone(); bone.name = sb.name;
+    restScene.copy(sculptSkel.boneInverses[si]).invert().premultiply(sculptBindToScene);
+    local.copy(parent.matrixWorld).invert().multiply(restScene);
+    local.decompose(bone.position, bone.quaternion, bone.scale);
+    parent.add(bone); bone.updateMatrixWorld(true);
+    const inverse = new THREE.Matrix4().copy(restScene).invert().multiply(clipsBindToScene);
+    for (const s of skeletons) { s.bones.push(bone); s.boneInverses.push(inverse); s.init(); }
+    boneIndex.set(sb.name, skeleton.bones.length - 1);
+  }
+  // the rest pose per bone (rotation and position in rig space): the
+  // reference pose.js retargets from
+  const restBones = {};
+  clipsGlb.scene.traverse(o => {
+    if (!o.isBone) return;
+    const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
+    o.matrixWorld.decompose(pos, quat, scl);
+    restBones[o.name] = { quat, pos, parent: o.parent.isBone ? o.parent.name : null };
+  });
+  window.__viewer.restBones = restBones;
 
   const v = new THREE.Vector3();
   const replaced = new Set();
@@ -1971,8 +2015,25 @@ camMesh.visible = false;
 scene.add(camMesh);
 
 const ball = ballGlb.scene;
-ball.scale.setScalar(1.6);           // oversized so it reads at pitch zoom
-const BALL_R = 0.11 * 1.6;           // visual radius (centre-pivot GLB)
+// a size 5 (22 cm, centre-pivot GLB) is a few pixels at pitch zoom, so the
+// ball is drawn larger — by the frame loop, only as far as its picture
+// needs (BALL_MIN_PX across), never beyond 1.6×, and at true size up close.
+// Its visual radius follows: the leash, the glue, the clearances, the spin
+// and the shadow all read BALL_R
+const BALL_MIN_PX = 7;               // CSS px the ball's diameter should span
+let ballScale = 1.6, BALL_R = 0.11 * ballScale;
+ball.scale.setScalar(ballScale);
+// a held ball keeps clear of these body spheres: [bone, lift along it, radius]
+const HOLD_CLEAR = [['middle', 0.10, 0.17], ['neck', 0.16, 0.11], ['body', 0.04, 0.16]];
+const FOREARM = 0.27;                // elbow to wrist, m (the body's; no hand bone to read)
+const glueA = new THREE.Vector3(), glueB = new THREE.Vector3();
+// the wrist: the forearm bone's far end. Arm bones point up the limb (local
+// +z runs from the elbow toward the shoulder), so the hand is at -z
+function wristOf(bone, out) {
+  bone.getWorldPosition(out);
+  bone.getWorldQuaternion(contactQ);
+  return out.addScaledVector(contactUp.set(0, 0, -1).applyQuaternion(contactQ), FOREARM);
+}
 ball.traverse(o => { if (o.isMesh) { o.castShadow = true; o.material.roughness = 0.45; } });
 scene.add(ball);
 window.__viewer.ball = ball;
@@ -2232,9 +2293,9 @@ const THROW_SETUP = 12;          // frames of glide-to-spot + stand before the w
 const THROW_CARRY = 35;          // frames before release the thrower carries the ball —
                                  // dead-time compression jump-cuts into the restart, so
                                  // without this the ball lies frozen metres away
-const allThrows = [...throwsBySlot.entries()]
-  .flatMap(([slot, arr]) => arr.map(t => ({ ...t, slot })))
-  .sort((a, b) => a.seq - b.seq);
+// the objects throwsBySlot holds, not copies: the pose driver refines a
+// throw's release in place once it has read the thrower's hands
+const allThrows = [...throwsBySlot.values()].flat().sort((a, b) => a.seq - b.seq);
 
 // flat seq-sorted action list for the contact magnet — one-touch events have
 // near-zero possession spans, so the strike pull needs its own window
@@ -2307,20 +2368,23 @@ function kitTexture(shirt, shorts, sock, hands, number, ink = null) {
     g.fillStyle = ink;
     g.textAlign = 'center'; g.textBaseline = 'middle';
     // placement follows the kit's atlas: the torso unwraps around the
-    // spine at u=0.750 (back panel u 0.65-0.85), v runs from the collar
-    // (0.02) to the hem (0.33), so v=0.12 is between the shoulder blades.
-    // Over-wide numbers condense (x-scale only) rather than shrink, so
-    // digit height matches on "9" and "23" and neither wraps onto the
-    // sleeves.
+    // spine at u=0.750 (the back between the sleeves spans u 0.59-0.91),
+    // v runs from the collar (0.02) to the hem (0.33), so v=0.12 is between
+    // the shoulder blades. A texel there is twice as tall as it is wide
+    // (1.0 m per u, 2.05 m per v on the mesh), so the glyphs are drawn
+    // twice as wide to keep their proportions on the shirt. Over-wide
+    // numbers condense (x-scale only) rather than shrink, so digit height
+    // matches on "9" and "23" and neither wraps onto the sleeves.
+    const ASPECT = 2.0;
     const draw = (num, cx, cy, size, maxW) => {
       g.font = `900 ${size}px system-ui`;
-      const w = g.measureText(num).width;
-      const sx = w > maxW ? maxW / w : 1;
+      const w = g.measureText(num).width * ASPECT;
+      const sx = (w > maxW ? maxW / w : 1) * ASPECT;
       g.save(); g.translate(cx, cy); g.scale(sx, 1);
       g.fillText(num, 0, 0); g.restore();
     };
     draw(number, Math.round(0.750 * W), Math.round(0.12 * H),
-         Math.round(0.14 * H), Math.round(0.15 * W));                // back
+         Math.round(0.14 * H), Math.round(0.28 * W));                // back
     // no chest number — real kits carry the front number on the shorts,
     // which needs the shorts-band UV orientation measured first
   }
@@ -2335,6 +2399,13 @@ function kitTexture(shirt, shorts, sock, hands, number, ink = null) {
 // camera-detected, red-orange × = extrapolated. Colour-blind safe: the hues
 // differ under deutan simulation, the shapes differ, and the dark outlines
 // carry the edge against grass (no saturated hue clears 3:1 on mid-green).
+// With a pose file driving the players the marker says what the data gives:
+// a green double chevron while the body pose is driven from it, a yellow ▼
+// while only the position is; the × is unchanged. Shape and hue both
+// change, so the three states hold up without colour.
+const ICON_TRACKED = '#00F5D4';
+const ICON_POSITION = new THREE.Color('#FFD54F');
+const ICON_POSED = new THREE.Color('#00E676');
 function iconTexture(draw) {
   const c = document.createElement('canvas');
   c.width = c.height = 64;
@@ -2343,11 +2414,19 @@ function iconTexture(draw) {
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
-const trackedTex = iconTexture(g => {
-  g.fillStyle = '#00F5D4';
+const trackedTex = iconTexture(g => {   // white: the sprite's material colour tints it
+  g.fillStyle = '#FFFFFF';
   g.strokeStyle = 'rgba(0,0,0,0.55)'; g.lineWidth = 6; g.lineJoin = 'round';
   g.beginPath(); g.moveTo(10, 14); g.lineTo(54, 14); g.lineTo(32, 52); g.closePath();
   g.stroke(); g.fill();
+});
+const posedTex = iconTexture(g => {     // double chevron, white like trackedTex
+  g.fillStyle = '#FFFFFF';
+  g.strokeStyle = 'rgba(0,0,0,0.55)'; g.lineWidth = 6; g.lineJoin = 'round';
+  for (const y of [4, 34]) {
+    g.beginPath(); g.moveTo(10, y); g.lineTo(54, y); g.lineTo(32, y + 26); g.closePath();
+    g.stroke(); g.fill();
+  }
 });
 const guessTex = iconTexture(g => {
   // bold × — a '?' glyph is too thin at pitch zoom
@@ -2431,9 +2510,9 @@ function makeNameSprite(pl) {
   s.scale.set(1.15, 0.29, 1);
   return s;
 }
-function makeIcon(tex) {
+function makeIcon(tex, color = '#FFFFFF') {
   const s = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: tex, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }));
+    map: tex, color, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }));
   s.scale.set(0.36, 0.36, 1);
   // anchor at the head, then offset in screen space (center < 0 hangs the
   // anchor below the quad). A world-space y offset projects onto the body
@@ -2567,13 +2646,15 @@ const players = roster.map((p, pIdx) => {
   const mixer = new THREE.AnimationMixer(model);
   const action = mixer.clipAction(clipOf.idle);
   action.play();
-  const bones = {};   // contact-magnet anchors (see CONTACT_POINT)
+  const bones = {};   // contact-magnet anchors (see CONTACT_POINT) and the head
   model.traverse(o => {
-    if (o.isBone && (o.name === 'neck' || o.name === 'middle')) bones[o.name] = o;
+    if (o.isBone && (o.name === 'neck' || o.name === 'middle' || o.name === 'head' || o.name === 'body'
+                     || o.name === 'left_elbow' || o.name === 'right_elbow')) bones[o.name] = o;
   });
-  const icoTracked = makeIcon(trackedTex), icoGuess = makeIcon(guessTex);
-  rig.add(icoTracked, icoGuess);
-  return { rig, mixer, action, bones, icoTracked, icoGuess, clipKey: 'idle',
+  const icoTracked = makeIcon(trackedTex, ICON_TRACKED), icoGuess = makeIcon(guessTex),
+        icoPosed = makeIcon(posedTex, ICON_POSED);
+  rig.add(icoTracked, icoGuess, icoPosed);
+  return { rig, mixer, action, bones, icoTracked, icoGuess, icoPosed, clipKey: 'idle',
            slot: pIdx + 1,
            yaw: 0, ema: 0, vx: 0, vz: 0, ox: 0, oz: 0, pendingTurn: 0, switchedAt: 0,
            gk: p.gk, retreat: false, turned: false,
@@ -2583,6 +2664,46 @@ const players = roster.map((p, pIdx) => {
 applyKits();
 
 window.__viewer.players = players;
+
+// pose-driven players (prototype): ?pose loads SkillCorner body-pose joints
+// for this match (?pose=<url> for another file), &dots shows the smoothed
+// joints that drive the bones, &poseabs places bodies at the pose data's
+// own coordinates instead of on the track, &posetest transplants the
+// file's players onto this match's visible players to check the
+// retargeting anywhere
+// body pose from a SkillCorner pose file: used whenever one exists for this
+// match (converted with it on the landing page and cached in OPFS beside
+// the parquet, read by frame window; else pose/<match id>.jsonl.gz beside
+// the pages; ?pose=<url> names another file, a bare ?pose the bundled
+// sample). While it drives the players the "pose" switch in the bar shows
+// the spheres at the joints the file gives, the ones driving the bones
+// (&dots starts them on), and the legend follows the markers' new meaning.
+{
+  const poseBox = document.getElementById('pose'), poseLbl = document.getElementById('poselbl');
+  poseBox.checked = PARAMS.has('dots');
+  const helpIcons = document.getElementById('helpIcons');
+  const poseLegend = '<svg width="11" height="14" viewBox="0 0 64 64" style="vertical-align:-2px" aria-hidden="true">'
+    + '<polygon points="10,4 54,4 32,30" fill="#00E676"/><polygon points="10,34 54,34 32,60" fill="#00E676"/></svg> '
+    + '<span class="k">body pose from the data</span> · '
+    + '<span style="color:#FFD54F">▼</span> <span class="k">position only</span> · '
+    + '<span style="color:#FF7043">×</span> <span class="k">extrapolated guess</span>';
+  const poseUrl = PARAMS.get('pose') || new URL(`../pose/${MATCH_DIR}.jsonl.gz`, location.href).href;
+  const start = (url, matchId = null) => import('./pose.js')
+    .then(m => m.startPose(window.__viewer, {
+      url: matchId ? null : url || m.SAMPLE_URL, matchId, scale: SCALE, dots: poseBox.checked,
+      test: PARAMS.has('posetest'), anchor: !PARAMS.has('poseabs') }))
+    .then(driver => {
+      poseBox.onchange = () => driver.setDots(poseBox.checked);
+      poseLbl.style.display = '';
+      if (helpIcons) helpIcons.innerHTML = poseLegend;
+    })
+    .catch(e => console.error('[pose]', e));
+  if (PARAMS.has('pose')) start(PARAMS.get('pose'));
+  else import('./pose-store.js').then(s => s.hasPose(MATCH_DIR)).then(has => {
+    if (has) start(null, MATCH_DIR);
+    else fetch(poseUrl, { method: 'HEAD' }).then(r => { if (r.ok) start(poseUrl); }, () => {});
+  }, e => console.error('[pose]', e));
+}
 
 let renderTeams = () => {};
 // kit swatches: clicking a team name opens the colour input sitting
@@ -2646,16 +2767,30 @@ function showPlayer(pl, det, dt) {
   // smoothed: the 10 fps detected flag flaps at coverage edges, so the two
   // icons crossfade instead of popping
   pl.det += ((det ? 1 : 0) - pl.det) * Math.min(dt * 5, 1);
+  // with a pose file driving the players: the green double chevron while
+  // this body's pose comes from the data, the ▼ (yellow then) while only
+  // its position does; crossfaded like det, since joints come and go from
+  // frame to frame (read a frame late: the driver runs after the clip logic)
+  const poseDrv = window.__viewer.pose;
+  let posed = 0;
+  if (poseDrv) {
+    if (!pl.poseTint) { pl.poseTint = true; pl.icoTracked.material.color.copy(ICON_POSITION); }
+    posed = pl.posed = (pl.posed ?? 0) + ((poseDrv.posedNow.has(pl.slot) ? 1 : 0) - (pl.posed ?? 0)) * Math.min(dt * 5, 1);
+  }
   const a = Math.min(1, (performance.now() - pl.appearAt) / 400);
   for (const m of pl.mats) { m.transparent = a < 1; m.opacity = a; }
-  pl.icoTracked.material.opacity = a * Math.max(0, (pl.det - 0.4) / 0.6) * 0.85;
+  const seen = a * Math.max(0, (pl.det - 0.4) / 0.6);
+  pl.icoTracked.material.opacity = seen * (1 - posed) * 0.85;
+  pl.icoPosed.material.opacity = seen * posed * 0.9;
   pl.icoGuess.material.opacity = a * Math.max(0, (0.6 - pl.det) / 0.6) * 0.9;
   pl.icoTracked.visible = pl.icoTracked.material.opacity > 0.03;
+  pl.icoPosed.visible = pl.icoPosed.material.opacity > 0.03;
   pl.icoGuess.visible = pl.icoGuess.material.opacity > 0.03;
   // past 50 m the icons grow with distance to stay readable at pitch zoom
   const dist = camera.position.distanceTo(pl.rig.position);
   const is = 0.36 * Math.max(1, dist / 50);
   pl.icoTracked.scale.set(is, is, 1);
+  pl.icoPosed.scale.set(is, is, 1);
   pl.icoGuess.scale.set(is, is, 1);
   if (namesOn) {
     if (!pl.nameSprite) { pl.nameSprite = makeNameSprite(pl); pl.rig.add(pl.nameSprite); }
@@ -2747,6 +2882,52 @@ window.addEventListener('keydown', e => {
 });
 document.getElementById('speed').onchange = e => speed = parseFloat(e.target.value);
 scrub.oninput = e => { frame = parseInt(e.target.value); justSought = true; };
+// ← → and the ‹ › buttons drive the timeline: a tap steps to the previous /
+// next whole frame, a hold (past a tap's length) runs it backwards or
+// forwards at the playback speed and stops on release. Play is paused first,
+// so the two never fight; the moments and speed menus keep their own arrows.
+const TAP_MS = 200;
+let held = null;                    // { dir, at, ran } while an arrow or button is down
+const stepTo = f => {
+  frame = Math.min(Math.max(f, 0), N - 1);
+  scrub.value = Math.floor(frame);
+};
+const press = dir => {
+  if (playing) togglePlay();
+  held = { dir, at: performance.now(), ran: false };
+};
+const release = () => {
+  if (!held) return;
+  if (!held.ran) {                  // a tap: one whole frame, snapped like a seek
+    stepTo(held.dir > 0 ? Math.floor(frame) + 1 : Math.ceil(frame) - 1);
+    justSought = true;
+  }
+  held = null;
+};
+window.addEventListener('keydown', e => {
+  const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+  if (!dir || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.target?.tagName === 'SELECT') return;
+  e.preventDefault();
+  press(dir);
+});
+window.addEventListener('keyup', e => {
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') release();
+});
+addEventListener('blur', () => { held = null; });   // released outside the window
+// the buttons: pointerdown is prevented so they never take focus (the
+// spacebar stays play/pause) and the pointer is captured so a release off
+// the button still counts
+for (const [id, dir] of [['back', -1], ['fwd', 1]]) {
+  const b = document.getElementById(id);
+  b.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    try { b.setPointerCapture(e.pointerId); } catch {}
+    press(dir);
+  });
+  b.addEventListener('pointerup', release);
+  b.addEventListener('pointercancel', () => { held = null; });
+}
 const jumpSel = document.getElementById('jump');
 let pendingCenter = null;   // frame at which to glide the camera onto the play
 jumpSel.onchange = () => {
@@ -2784,7 +2965,25 @@ renderer.setAnimationLoop(() => {
   if (playing) {
     frame = Math.min(frame + dt * FPS * speed, N - 1);
     scrub.value = Math.floor(frame);
+  } else if (held && performance.now() - held.at > TAP_MS) {
+    held.ran = true;                // a hold: run the timeline the arrow's way
+    stepTo(frame + held.dir * dt * FPS * speed);
   }
+  // the looping clips run with the timeline: forwards in play, backwards
+  // under a held rewind (a negative step runs a cycle back), still when it
+  // is still. The one-shots are set from the timeline and need no rate.
+  const tlRate = playing ? speed : held?.ran ? held.dir * speed : 0;
+  // the ball's size for this frame, from how big a real one would look
+  // (last frame's camera and ball): true size once 22 cm span BALL_MIN_PX,
+  // enlarged to reach them when they do not, never past 1.6×
+  {
+    const focal = innerHeight / (2 * Math.tan(camera.fov * Math.PI / 360));
+    const px = 0.22 * focal / Math.max(1, camera.position.distanceTo(ball.position));
+    ballScale = THREE.MathUtils.clamp(BALL_MIN_PX / px, 1, 1.6);
+    ball.scale.setScalar(ballScale);
+    BALL_R = 0.11 * ballScale;
+  }
+  const shadowBase = ballScale / 1.6;   // the shadow disc was cut for the 1.6× ball
   if (!ensureWindowSync(frame)) {   // window not resident: keep last picture
     controls.update();
     clampAbovePitch();
@@ -2816,6 +3015,10 @@ renderer.setAnimationLoop(() => {
   };
   // world: provider x -> x, provider y -> -z (both scaled), z up -> y
   const toWorld = (x, y) => ({ x: x * SCALE, z: -y * SCALE });
+  // the body-pose driver (pose.js), once its data is open: the loop runs it
+  // after the clips and before the ball, and the standing-clip pin stands
+  // down for a posed body
+  const poseNow = window.__viewer.pose;
 
   // ball in a thrower's hands this frame? Then the tracked-ball updater must
   // stand down: easing toward a stale position under the glue made the
@@ -2833,7 +3036,7 @@ renderer.setAnimationLoop(() => {
     const h0 = Math.max(win.ballZ[i0], 0), h1 = Math.max(win.ballZ[i1], 0);
     // ease toward the tracked position: raw 10 fps noise makes a resting
     // ball visibly hop. Tracked z is the centre height; never let the
-    // (1.6x) ball sink into the turf
+    // (enlarged) ball sink into the turf
     ballTarget.set(w0.x + (w1.x - w0.x) * k,
                    Math.max(h0 + (h1 - h0) * k, BALL_R),
                    w0.z + (w1.z - w0.z) * k);
@@ -2849,7 +3052,7 @@ renderer.setAnimationLoop(() => {
     // shadow softens and spreads as the ball rises
     const h = ball.position.y;
     ballShadow.material.opacity = Math.max(0.05, 0.22 - h * 0.03);
-    ballShadow.scale.setScalar(1 + h * 0.06);
+    ballShadow.scale.setScalar(shadowBase * (1 + h * 0.06));
   }
 
   players.forEach((pl, s) => {
@@ -2878,7 +3081,7 @@ renderer.setAnimationLoop(() => {
         pl.mixer.update(0);
       } else {
         setClip(pl, 'hold', 1);         // ball-in-hands idle (animated)
-        pl.mixer.update(dt * (playing ? speed : 0));
+        pl.mixer.update(dt * tlRate);
       }
       const target = ev.yaw;
       let d = target - pl.yaw;
@@ -2967,7 +3170,7 @@ renderer.setAnimationLoop(() => {
       const g = a * a * (3 - 2 * a);
       if (!RAW) pl.rig.position.set(x * (1 - g) + ev.x * g, 0, z * (1 - g) + ev.z * g);
       setClip(pl, 'hold', 1);           // ball-in-hands idle (animated)
-      pl.mixer.update(dt * (playing ? speed : 0));
+      pl.mixer.update(dt * tlRate);
       const target = ev.yaw;
       let d = target - pl.yaw;
       while (d > Math.PI) d -= 2 * Math.PI;
@@ -2991,7 +3194,7 @@ renderer.setAnimationLoop(() => {
       while (d < -Math.PI) d += 2 * Math.PI;
       pl.yaw += d * Math.min(dt * 8, 1);
       pl.rig.rotation.y = pl.yaw;
-      pl.mixer.update(dt * (playing ? speed : 0));
+      pl.mixer.update(dt * tlRate);
       return;
     }
 
@@ -3037,8 +3240,10 @@ renderer.setAnimationLoop(() => {
       // contact magnet still puts the ball on the boot at the event frame.
       // Keepers always play their clip: a dropped catch or dive is worse
       // than a little slide.
+      const gatedPrev = pl.gatedAct;          // last frame's verdict, for the pin's anchor below
+      pl.gatedAct = null;
       if (act && !ACTION_CLIPS[act.key].moving
-          && !act.key.startsWith('gk') && pl.ema > 2.5) act = null;
+          && !act.key.startsWith('gk') && pl.ema > 2.5) { pl.gatedAct = act; act = null; }
       // the EMA gate above lags: a receiver taking the touch in stride sits
       // under 2.5 m/s smoothed while his track streams on, and the standing
       // trap — one leg planted, one raised, its whole ~1 s — glides with
@@ -3080,8 +3285,19 @@ renderer.setAnimationLoop(() => {
         // Walk/sprint variants are a stride, so they ride the live tracked
         // position with no pin or offset; pinning one would freeze a running
         // player mid-kick.
-        if (!RAW && !spec.moving) {
-          const af = act.seq - act.pre - win.start;
+        // Decided once per act, so a pose coming or going mid-clip cannot
+        // snap the rig: a posed body shows the data's own feet, not the
+        // clip's planted ones, so it rides the track with no pin and no
+        // offset. And when the speed gate held the clip off, the pin anchors
+        // where the player is as it lets go, not back at the window start
+        // the track has long left (half a second of jog: a metre snapped back).
+        if (pl.pinAct !== act) {
+          pl.pinAct = act;
+          pl.pinSkip = !!poseNow && (poseNow.state.get(slot)?.w ?? 0) >= 0.5;
+          pl.pinAf = gatedPrev === act ? i0 : act.seq - act.pre - win.start;
+        }
+        if (!RAW && !spec.moving && !pl.pinSkip) {
+          const af = pl.pinAf;
           let ax = x, az = z;
           // ghost touch: the tracked anchor is the spot he is NOT at — pin
           // to the blended position instead (ox/oz then stays 0, so the
@@ -3293,8 +3509,64 @@ renderer.setAnimationLoop(() => {
     }
     pl.rig.rotation.y = pl.yaw;
 
-    pl.mixer.update(dt * (playing ? speed : 0));
+    pl.mixer.update(dt * tlRate);
   });
+
+  // the goal-line glue's window is found here, before the pose, because its
+  // scorer pull must move the man BEFORE the pose anchors on him (the ball
+  // part of the glue follows the throw glue below): pulled after the pose,
+  // his body ran in up to half a metre off his own joints
+  let gg = null;
+  if (!RAW && goalGlues.length) {
+    const ballDet = !!win.det[i0 * NSLOTS];   // slot 0 = the ball
+    for (const g of goalGlues) {
+      if (g.from > f0) break;
+      // the window stretches while the tracked ball is still undetected —
+      // handing off to an extrapolated ball parks it behind the goal; hold
+      // the net rest until the camera has the ball again
+      if (f0 <= g.to || (f0 <= g.to + 200 && !ballDet)) { gg = g; break; }
+    }
+  }
+  // Scorer pull: broadcast zoom during a delivery loses outfield players
+  // to extrapolation, so the scorer's track can stand 18 m from his own
+  // header (67' in 1953632) and the clip plays in empty space. Pull him
+  // onto the strike spot around the kick with the same magnet-and-debt
+  // mechanism as the tackle pull; being there re-engages the contact
+  // magnet, which puts the ball on the forehead/boot at the strike.
+  // Timeline-driven late run: he stays on his tracked spot until a
+  // 5.5 m/s run is just enough to arrive in time, then runs in — the
+  // synthetic velocity feeds the locomotion ladder so the legs run,
+  // arriving a boot's reach short at the kick; the ox/oz debt jogs off
+  // afterwards. Capped at ~22 m: a scorer stranded farther than any real
+  // run could recover stays where his track says.
+  if (gg && gg.slot !== undefined && frame <= gg.kick + 8) {
+    const sp = players[gg.slot - 1];
+    const tp = at(i0, gg.slot);
+    if (sp && sp.rig.visible && !isNaN(tp.x)) {
+      const tw = toWorld(tp.x, tp.y);
+      const gx = gg.x0 - tw.x, gz = gg.z0 - tw.z;
+      const gp = Math.hypot(gx, gz);
+      if (gp > 0.55 && gp <= 22) {
+        const tLeft = Math.max((gg.kick - frame) / FPS, 0);
+        const closeTo = Math.min(gp, Math.max(tLeft * 5.5, 0.45));
+        sp.rig.position.x = gg.x0 - (gx / gp) * closeTo;
+        sp.rig.position.z = gg.z0 - (gz / gp) * closeTo;
+        sp.ox = sp.rig.position.x - tw.x;
+        sp.oz = sp.rig.position.z - tw.z;
+        if (closeTo < gp - 0.05 && frame < gg.kick) {
+          sp.vx = (gx / gp) * 5.5; sp.vz = (gz / gp) * 5.5;
+          sp.ema = 5.5;              // ladder picks the run cycle, facing follows
+        }
+      }
+    }
+  }
+  // the body pose goes on now, after the clips and before anything reads
+  // the bones: the contact magnet, the throw glue and the held ball below
+  // then find the striking part, the wrists and the palms where the data
+  // put them, not where the clip had them
+  const fid = win.frameIds[i0] + (win.frameIds[i1] - win.frameIds[i0]) * k;
+  const hookCtx = { dt, frameId: fid, playing, speed, players, slotByPid, scene };
+  if (poseNow) poseNow.apply(hookCtx);
 
   // ---- contact magnet: ball-at-feet ----
   // possession span this frame (also drives the possession ring below)
@@ -3432,27 +3704,77 @@ renderer.setAnimationLoop(() => {
       ballShadow.position.z = ball.position.z;
       const bh = ball.position.y;
       ballShadow.material.opacity = Math.max(0.05, 0.22 - bh * 0.03);
-      ballShadow.scale.setScalar(1 + bh * 0.06);
+      ballShadow.scale.setScalar(shadowBase * (1 + bh * 0.06));
     }
   }
   if (!leashHeld) leashD = Infinity;   // next capture starts fresh from wherever the ball is
 
   // ball-in-hands: from carry through wind-up to release the ball rides with
-  // the throw-taker — the tracked ball is missing or stale through this
+  // the throw-taker — the tracked ball is missing or stale through this.
+  // It sits where his hands are: the far ends of the forearm bones (the
+  // clip skeleton has no hand bones), half a ball ahead of them since the
+  // palms cradle it from behind, and never inside the chest or the head.
+  // Read off the pose, so the carry, the hold and the whole wind-up place
+  // it for any body — a fixed offset tuned on one body put the ball in the
+  // next body's stomach
   throwGlue = null;
   if (glueEv) {
     const t = glueEv;
     const pl = players[t.slot - 1];
     if (pl.rig.visible) {
-    // carried in front of the chest, then rising with the wind-up so the
-    // ball tracks the hands
-    const wu = THREE.MathUtils.clamp(
-      (frame - (t.seq - THROW_PRE)) / THROW_PRE, 0, 1);
-    const lift = wu * wu * (3 - 2 * wu);
-    const fwd = 0.32 * (1 - lift * 0.6);   // tucks back overhead
-    throwGlue = { x: pl.rig.position.x + Math.sin(pl.yaw) * fwd,
-                  z: pl.rig.position.z + Math.cos(pl.yaw) * fwd,
-                  y: 1.15 + lift * 0.95 };
+      const lf = pl.bones.left_elbow, rf = pl.bones.right_elbow;
+      if (lf && rf) {
+        wristOf(lf, glueA); wristOf(rf, glueB);
+        glueA.add(glueB).multiplyScalar(0.5);
+        glueA.x += Math.sin(pl.yaw) * BALL_R * 0.5;
+        glueA.z += Math.cos(pl.yaw) * BALL_R * 0.5;
+        // no-clip against the chest, the head and the pelvis: resolved along
+        // the facing, forward in front of the body and back behind the head
+        // (the wind-up), never up, so the ball stays at the hands' height
+        const fx = Math.sin(pl.yaw), fz = Math.cos(pl.yaw);
+        for (const [name, lift, bodyR] of HOLD_CLEAR) {
+          const b = pl.bones[name];
+          b.getWorldPosition(glueB); b.getWorldQuaternion(contactQ);
+          glueB.addScaledVector(contactUp.set(0, 0, 1).applyQuaternion(contactQ), lift);
+          const sep = bodyR + BALL_R;
+          glueB.subVectors(glueA, glueB);                     // sphere centre -> ball
+          if (glueB.lengthSq() >= sep * sep) continue;
+          const along = glueB.x * fx + glueB.z * fz;
+          const perp2 = glueB.lengthSq() - along * along;
+          if (perp2 >= sep * sep) continue;
+          const want = Math.sqrt(sep * sep - perp2) * (along < 0 ? -1 : 1);
+          glueA.x += (want - along) * fx; glueA.z += (want - along) * fz;
+        }
+        throwGlue = { x: glueA.x, y: Math.max(glueA.y, BALL_R), z: glueA.z };
+        // the thrower's own release: the pose driver read where this body's
+        // hands opened (t.seqR, in most clean throws a tenth to a third of a
+        // second before the tracker first sees the ball fly, at t.seq + 1)
+        // and their midpoint then (t.hand, about the hips). From there the
+        // ball is on its way: it rides the chord to that first flight sample,
+        // a pure function of the timeline, so scrubbing replays it. With the
+        // sample beyond the window's end the hands keep it, as before
+        if (t.hand && frame > t.seqR) {
+          const j = t.seq + 1 - win.start, b = j <= win.end - win.start ? at(j, 0) : { x: NaN };
+          if (!isNaN(b.x)) {
+            const w = toWorld(b.x, b.y), hy = t.hand.y + (poseNow?.state.get(t.slot)?.ground ?? 0);
+            const hx = pl.rig.position.x + t.hand.x + fx * BALL_R * 0.5;
+            const hz = pl.rig.position.z + t.hand.z + fz * BALL_R * 0.5;
+            const u = Math.min((frame - t.seqR) / (t.seq + 1 - t.seqR), 1);
+            throwGlue = { x: hx + (w.x - hx) * u, y: Math.max(hy + (Math.max(win.ballZ[j], 0) - hy) * u, BALL_R),
+                          z: hz + (w.z - hz) * u };
+          }
+        }
+      } else {
+        // no forearm bones (another skeleton): the old fixed path, carried in
+        // front of the chest and rising with the wind-up
+        const wu = THREE.MathUtils.clamp(
+          (frame - (t.seq - THROW_PRE)) / THROW_PRE, 0, 1);
+        const lift = wu * wu * (3 - 2 * wu);
+        const fwd = 0.32 * (1 - lift * 0.6);
+        throwGlue = { x: pl.rig.position.x + Math.sin(pl.yaw) * fwd,
+                      z: pl.rig.position.z + Math.cos(pl.yaw) * fwd,
+                      y: 1.15 + lift * 0.95 };
+      }
     }
   }
   if (throwGlue) {
@@ -3464,15 +3786,6 @@ renderer.setAnimationLoop(() => {
   // goal-line glue: the scored ball flies from the boot into the net and
   // rests there — timeline-driven, so scrubbing replays it
   if (!RAW && !throwGlue && goalGlues.length) {
-    let gg = null;
-    const ballDet = !!win.det[i0 * NSLOTS];   // slot 0 = the ball
-    for (const g of goalGlues) {
-      if (g.from > f0) break;
-      // the window stretches while the tracked ball is still undetected —
-      // handing off to an extrapolated ball parks it behind the goal; hold
-      // the net rest until the camera has the ball again
-      if (f0 <= g.to || (f0 <= g.to + 200 && !ballDet)) { gg = g; break; }
-    }
     if (gg) {
       if (goalGlueOn !== gg) {
         // entering the window: on an event-anchored goal the tracked ball
@@ -3483,39 +3796,6 @@ renderer.setAnimationLoop(() => {
         goalGlueOn = gg;
         if (!sought && gg.evAnchored)
           showTrace(ball.position.clone(), new THREE.Vector3(gg.x0, gg.y0, gg.z0));
-      }
-      // Scorer pull: broadcast zoom during a delivery loses outfield players
-      // to extrapolation, so the scorer's track can stand 18 m from his own
-      // header (67' in 1953632) and the clip plays in empty space. Pull him
-      // onto the strike spot around the kick with the same magnet-and-debt
-      // mechanism as the tackle pull; being there re-engages the contact
-      // magnet, which puts the ball on the forehead/boot at the strike.
-      // Timeline-driven late run: he stays on his tracked spot until a
-      // 5.5 m/s run is just enough to arrive in time, then runs in — the
-      // synthetic velocity feeds the locomotion ladder so the legs run,
-      // arriving a boot's reach short at the kick; the ox/oz debt jogs off
-      // afterwards. Capped at ~22 m: a scorer stranded farther than any real
-      // run could recover stays where his track says.
-      if (gg.slot !== undefined && !RAW && frame <= gg.kick + 8) {
-        const sp = players[gg.slot - 1];
-        const tp = at(i0, gg.slot);
-        if (sp && sp.rig.visible && !isNaN(tp.x)) {
-          const tw = toWorld(tp.x, tp.y);
-          const gx = gg.x0 - tw.x, gz = gg.z0 - tw.z;
-          const gp = Math.hypot(gx, gz);
-          if (gp > 0.55 && gp <= 22) {
-            const tLeft = Math.max((gg.kick - frame) / FPS, 0);
-            const closeTo = Math.min(gp, Math.max(tLeft * 5.5, 0.45));
-            sp.rig.position.x = gg.x0 - (gx / gp) * closeTo;
-            sp.rig.position.z = gg.z0 - (gz / gp) * closeTo;
-            sp.ox = sp.rig.position.x - tw.x;
-            sp.oz = sp.rig.position.z - tw.z;
-            if (closeTo < gp - 0.05 && frame < gg.kick) {
-              sp.vx = (gx / gp) * 5.5; sp.vz = (gz / gp) * 5.5;
-              sp.ema = 5.5;              // ladder picks the run cycle, facing follows
-            }
-          }
-        }
       }
       if (!gg.evAnchored && frame <= gg.kick + 0.5) {
         // through the strike the tracked pipeline + contact magnet own the
@@ -3537,7 +3817,7 @@ renderer.setAnimationLoop(() => {
         ballShadow.position.x = ball.position.x;
         ballShadow.position.z = ball.position.z;
         ballShadow.material.opacity = 0.22;
-        ballShadow.scale.setScalar(1);
+        ballShadow.scale.setScalar(shadowBase);
       }
     } else if (goalGlueOn) {
       // window over: hand back to the track with a silent snap — an arc
@@ -3704,6 +3984,8 @@ renderer.setAnimationLoop(() => {
     }
   }
   tickHeli(dt, sought, heliOn, mid);
+
+  for (const h of hooks) h(hookCtx);
 
   controls.update();
   clampAbovePitch();
