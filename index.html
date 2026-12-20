@@ -298,7 +298,6 @@ async function renderCached() {
     li.querySelector('.x:not(.dl)').onclick = async e => {
       e.preventDefault();
       await deleteCached(m.id);
-      cached.delete(String(m.id));
       renderCached();
     };
     ul.appendChild(li);
