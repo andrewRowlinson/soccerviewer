@@ -120,18 +120,18 @@ addEventListener('unhandledrejection', e => trace('BOOT FAILED: ' + (e.reason &&
 addEventListener('error', e => trace('ERROR: ' + e.message));
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { bootDuckDB, readCached } from './convert.js';
 import { createPitch } from './pitch.js';
+import { createTracking } from './tracking.js';
+import { createScene } from './scene.js';
+import { createEffects } from './effects.js';
 import { normHex, inkOn, ringOf, numberInk, kitTexture, computeKits } from './kits.js';
 import { ICON_TRACKED, ICON_POSITION, ICON_POSED, trackedTex, posedTex, guessTex,
          makeIcon, makeClipSprite, drawClipSprite, makeNameSprite } from './markers.js';
 import { CLIPS, ACTION_CLIPS, CONTACT_POINT, RUNGS, IDLE_OUT, IDLE_IN, JOG_MIN_RATE,
          GETUP_SLOW, TACKLE_REACH, baseKey, loadClips, timeActions, throwTiming } from './clips.js';
-import { noiseTexture, grassTextures, netTexture, makeSky, makeEnvironment, makeGround,
-         buildGoals, prepareBody, patchKitMaterial, fitShadow,
-         ResolutionGovernor } from './graphics.js';
+import { prepareBody, patchKitMaterial } from './graphics.js';
 import ballUrl from './assets/ball.glb?url';
 import clipsUrl from './assets/clips.glb?url';
 import sculptUrl from './assets/player.glb?url';
@@ -147,8 +147,6 @@ if (!/^[0-9]{1,12}$/.test(MATCH_DIR ?? '')) {
   location.replace(new URL('..', location.href).href);
   throw new Error('no match id');
 }
-const WINDOW_FRAMES = 300;
-const PREFETCH_AT = 50;
 
 trace('instantiating wasm');
 const { db, conn } = await bootDuckDB();
@@ -1203,166 +1201,14 @@ try {
     + `(>${tierSpeeds.walk} m/s) on a walk/sprint clip — these used to play nothing`);
 } catch (e) { console.warn('dynamic events unavailable:', e); }
 
-// ---------- windowed frame loader (never query inside the render loop) ----------
-// velocity is a SQL window function
-const windowSQL = (a, b) => `
-  WITH v AS (
-    SELECT seq, frame_id, time_s, period, player_id, x, y, z,
-           CAST(detected AS TINYINT) AS det,
-           CAST(has_ball AS TINYINT) AS hb,
-           -- broadcast frame corners: on the ball row only, null elsewhere
-           cam_tlx, cam_tly, cam_trx, cam_try, cam_brx, cam_bry, cam_blx, cam_bly,
-           (x - LAG(x, 2) OVER w) * ${FPS} / 2 AS vx,
-           (y - LAG(y, 2) OVER w) * ${FPS} / 2 AS vy
-    FROM 'frames.parquet'
-    WHERE seq BETWEEN ${a - 4} AND ${b}
-    WINDOW w AS (PARTITION BY player_id ORDER BY seq)
-  ),
-  s AS (
-    SELECT seq, frame_id, time_s, period, player_id, x, y, z, det, hb,
-           cam_tlx, cam_tly, cam_trx, cam_try, cam_brx, cam_bry, cam_blx, cam_bly,
-           AVG(vx) OVER s AS vx, AVG(vy) OVER s AS vy
-    FROM v
-    WINDOW s AS (PARTITION BY player_id ORDER BY seq ROWS BETWEEN 2 PRECEDING AND 2 FOLLOWING)
-  ),
-  -- ball position per frame, to face players at it while they are near-still
-  ball AS (SELECT seq, x AS bx, y AS by FROM s WHERE player_id = 0),
-  -- facing estimate. Blend ball-facing -> velocity-facing over a speed band;
-  -- a hard switch snaps stationary players around. Unit vectors first, or a
-  -- distant ball outvotes the velocity term.
-  f AS (
-    SELECT s.*, b.bx, b.by,
-           sqrt(s.vx * s.vx + s.vy * s.vy) AS sp,
-           sqrt(pow(b.bx - s.x, 2) + pow(b.by - s.y, 2)) AS bl
-    FROM s LEFT JOIN ball b USING (seq)
-  ),
-  d AS (
-    SELECT *, least(greatest((sp - 0.4) / 0.8, 0), 1) AS mix FROM f
-  )
-  SELECT d.seq, d.frame_id, d.time_s, d.period, d.player_id,
-         d.x, d.y, d.z, d.det, d.hb, d.vx, d.vy,
-         d.cam_tlx, d.cam_tly, d.cam_trx, d.cam_try,
-         d.cam_brx, d.cam_bry, d.cam_blx, d.cam_bly,
-         -- provider orientation wins when it exists; downstream cannot tell
-         -- which it got, which is the point
-         COALESCE(o.yaw, CASE
-           WHEN d.player_id = 0 OR d.bl IS NULL OR d.bl < 1e-6 THEN NULL
-           -- world dir = (px, -py): provider +y maps to world -z
-           ELSE atan2(
-             (d.bx - d.x) / d.bl * (1 - d.mix)
-               + CASE WHEN d.sp < 1e-6 THEN 0 ELSE d.vx / d.sp * d.mix END,
-            -((d.by - d.y) / d.bl * (1 - d.mix)
-               + CASE WHEN d.sp < 1e-6 THEN 0 ELSE d.vy / d.sp * d.mix END))
-         END) AS yaw
-  FROM d LEFT JOIN orientation o
-    ON o.frame_id = d.frame_id AND o.player_id = d.player_id
-  WHERE d.seq >= ${a}
-  ORDER BY d.seq`;
-
-// one query per window: concurrent queries on a single DuckDB-WASM
-// connection deadlock
-async function fetchWindow(start) {
-  const end = Math.min(start + WINDOW_FRAMES - 1, N - 1);
-  const nf = end - start + 1;
-  const tbl = await conn.query(windowSQL(start, end));
-  const pos = new Float32Array(nf * NSLOTS * 2).fill(NaN);
-  const vel = new Float32Array(nf * NSLOTS * 2);
-  const det = new Uint8Array(nf * NSLOTS);
-  const zarr = new Float32Array(nf);
-  const clockS = new Float32Array(nf), periodA = new Uint8Array(nf);
-  const frameIds = new Int32Array(nf);
-  // feed's own carrier, one slot per frame (-1 = none); has_ball is true
-  // on at most one row per frame
-  const carrier = new Int16Array(nf).fill(-1);
-  // broadcast frame corners, 8 floats per frame in TL,TR,BR,BL order;
-  // NaN = no camera solve for that frame (~11% of them)
-  const cam = new Float32Array(nf * 8).fill(NaN);
-  const fidC = tbl.getChild('frame_id').toArray();
-  const seqC = tbl.getChild('seq').toArray(), pidC = tbl.getChild('player_id').toArray();
-  const xC = tbl.getChild('x').toArray(), yC = tbl.getChild('y').toArray(),
-        zC = tbl.getChild('z').toArray(), dC = tbl.getChild('det').toArray(),
-        vxC = tbl.getChild('vx').toArray(), vyC = tbl.getChild('vy').toArray(),
-        tC = tbl.getChild('time_s').toArray(), pC = tbl.getChild('period').toArray(),
-        hbC = tbl.getChild('hb')?.toArray();
-  const camC = ['cam_tlx', 'cam_tly', 'cam_trx', 'cam_try',
-                'cam_brx', 'cam_bry', 'cam_blx', 'cam_bly']
-    .map(n => tbl.getChild(n)?.toArray());
-  for (let i = 0; i < seqC.length; i++) {
-    const rel = seqC[i] - start;
-    clockS[rel] = tC[i]; periodA[rel] = pC[i]; frameIds[rel] = fidC[i];
-    const slot = slotByPid.get(pidC[i]);
-    if (slot === undefined) continue;
-    const o = (rel * NSLOTS + slot) * 2;
-    pos[o] = xC[i]; pos[o + 1] = yC[i];
-    vel[o] = vxC[i] || 0; vel[o + 1] = vyC[i] || 0;
-    det[rel * NSLOTS + slot] = dC[i];
-    if (hbC && hbC[i]) carrier[rel] = slot;
-    if (slot === 0) {
-      zarr[rel] = zC[i];
-      // frame corners ride the ball row
-      for (let c = 0; c < 8; c++)
-        if (camC[c]) cam[rel * 8 + c] = camC[c][i];
-    }
-  }
-  return { start, end, pos, vel, det, carrier, cam, ballZ: zarr, clockS,
-           period: periodA, frameIds };
-}
-
-// synchronous window bookkeeping: the render loop never awaits; at most one
-// query is in flight, and frames without data render the last state
-let win = null, nextWin = null, fetching = false;
+// ---------- tracked positions, in windows ahead of the playhead (tracking.js) ----------
 const status = document.getElementById('status');
-function ensureWindowSync(frame) {
-  const f = Math.floor(frame);
-  if (win && f >= win.start && f <= win.end) {
-    if (!fetching && !nextWin && win.end < N - 1 && f > win.end - PREFETCH_AT) {
-      fetching = true;
-      fetchWindow(win.end + 1).then(w => { nextWin = w; fetching = false; });
-    }
-    return true;
-  }
-  if (nextWin && f >= nextWin.start && f <= nextWin.end) {
-    win = nextWin; nextWin = null;
-    return true;
-  }
-  if (!fetching) {
-    fetching = true; status.textContent = '⏳';
-    fetchWindow(f).then(w => {
-      win = w; nextWin = null; fetching = false; status.textContent = '';
-    });
-  }
-  return false;
-}
+const tracking = createTracking({ conn, N, NSLOTS, slotByPid, FPS,
+  onBusy: busy => { status.textContent = busy ? '⏳' : ''; } });
 
-// ---------- three.js scene ----------
-const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x9fb8d4);     // until the sky dome is up
-const camera = new THREE.PerspectiveCamera(45, 2, 0.1, 3000);
-camera.position.set(0, 32, 48);
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-// Neutral tone mapping rather than ACES: ACES deepens contrast and turns
-// navy kits near-black; Neutral leaves colours below ~0.8 alone and only
-// rolls off the sunlit whites and the sky.
-renderer.toneMapping = THREE.NeutralToneMapping;
-renderer.toneMappingExposure = 1.0;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-// render at device resolution, stepping down while the frame rate sags;
-// ?dpr= pins it (for measuring)
-const governor = new ResolutionGovernor(renderer, {
-  max: PARAMS.get('dpr') ? +PARAMS.get('dpr') : Math.min(devicePixelRatio || 1, 2),
-  min: PARAMS.get('dpr') ? +PARAMS.get('dpr') : 1,
-  onChange: (dpr, fps) => console.warn(`[gfx] ${fps.toFixed(0)} fps: pixel ratio down to ${dpr}`) });
-document.body.appendChild(renderer.domElement);
-const controls = new OrbitControls(camera, renderer.domElement);
-controls.maxPolarAngle = Math.PI / 2 - 0.04;   // never orbit below the pitch
-controls.minDistance = 2;
-controls.maxDistance = 260;
-function fit() {
-  const w = Math.max(innerWidth, 2), h = Math.max(innerHeight, 2);
-  renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
-}
-fit(); addEventListener('resize', fit);
+// ---------- the stadium (scene.js): scene, camera, renderer, controls, open air ----------
+const { scene, camera, renderer, governor, controls, sky } =
+  createScene({ dpr: PARAMS.get('dpr'), pitch });
 const hooks = [];   // per-frame extensions, called after the ball logic, before the render
 window.__viewer = { scene, camera, controls, renderer, throwsBySlot, slotByPid,
                     actionsBySlot, possessionSpans, ghostBySlot, hooks };
@@ -1605,38 +1451,6 @@ addEventListener('keydown', e => {
   if (e.key === '?') helpEl.classList.toggle('on');
 });
 
-// ---------- open air: sun, sky dome, image-based fill ----------
-// Afternoon sun from over the broadcast camera's left shoulder (the TV
-// camera stands on the +z touchline), so faces turned to the TV angle are
-// lit and shadows fall away up the pitch. The sky dome also becomes the
-// environment map: shade is lit sky-blue, the ball and posts pick up a
-// sun highlight.
-const SUN_DIR = new THREE.Vector3(-0.50, 0.92, 0.56).normalize();
-const noiseTex = noiseTexture(256, 11);
-const sky = makeSky(SUN_DIR, noiseTex);
-scene.add(sky.mesh);
-scene.background = null;
-scene.environment = makeEnvironment(renderer, sky.mesh);
-scene.environmentIntensity = 0.55;
-// aerial perspective: a few percent of haze across the pitch, the far
-// ground fading into the dome's horizon colour
-scene.fog = new THREE.FogExp2(sky.uniforms.uHorizon.value.clone(), 0.0011);
-const sun = new THREE.DirectionalLight(0xfff1da, 3.0);
-sun.position.copy(SUN_DIR).multiplyScalar(160);
-sun.castShadow = true;
-sun.shadow.mapSize.set(4096, 4096);
-sun.shadow.bias = -0.0002;
-sun.shadow.normalBias = 0.025;
-scene.add(sun, sun.target);
-// one shadow map over the pitch plus a margin: ~3 cm per texel
-fitShadow(sun, new THREE.Box3(new THREE.Vector3(-HALF_L - 8, 0, -HALF_W - 8),
-                              new THREE.Vector3(HALF_L + 8, 3, HALF_W + 8)));
-// grass to the horizon; markings and mown stripes are drawn in the shader
-// from the data's pitch size, so the lines sit exactly where the data says
-const ground = makeGround({ halfL: HALF_L, halfW: HALF_W,
-                            grass: grassTextures(renderer), noise: noiseTex });
-scene.add(ground);
-scene.add(buildGoals(HALF_L, netTexture()));
 
 trace('duckdb + metadata ready');
 const loader = new GLTFLoader();
@@ -1796,66 +1610,8 @@ let bodyMeasure;                          // bind-pose measurements for the shad
 }
 window.__viewer.bodyMeasure = bodyMeasure;
 
-// ---------- broadcast camera footprint ----------
-// The feed projects the four corners of the TV frame onto the pitch plane
-// (image_corners_projection): the region the camera could see. Everything
-// outside it is extrapolated rather than observed, so that part is dimmed.
-// Corners are present on ~89% of playable frames.
-//
-// With no camera solve the whole pitch is shaded: frames without corners
-// have ~0.6% of tracked players marked as seen, against ~65% with them, so
-// nothing in those frames is observed.
-//
-// Done per pixel rather than by cutting geometry: the projected quad is
-// convex, so "inside" is four half-plane tests. Nothing is built from the
-// corner coordinates, so their divergence as the frame's top edge nears the
-// horizon (x beyond 180 m) does not matter.
-const pitchBox = new THREE.Box3(new THREE.Vector3(-60, 0, -HALF_W - 6),
-                                new THREE.Vector3(60, 0, HALF_W + 6));
-const camGeo = new THREE.PlaneGeometry(
-  Math.max(pitchBox.max.x - pitchBox.min.x, 1) * 1.02,
-  Math.max(pitchBox.max.z - pitchBox.min.z, 1) * 1.02);
-camGeo.rotateX(-Math.PI / 2);
-const camMat = new THREE.ShaderMaterial({
-  transparent: true, depthWrite: false,
-  uniforms: {
-    uPoly: { value: [new THREE.Vector2(), new THREE.Vector2(),
-                     new THREE.Vector2(), new THREE.Vector2()] },
-    uDim: { value: 0.30 },
-    uBlind: { value: 0 },    // 1 = no camera solve this frame: shade everything
-  },
-  vertexShader: `
-    varying vec2 vXZ;
-    void main() {
-      vec4 wp = modelMatrix * vec4(position, 1.0);
-      vXZ = wp.xz;
-      gl_Position = projectionMatrix * viewMatrix * wp;
-    }`,
-  fragmentShader: `
-    uniform vec2 uPoly[4];
-    uniform float uDim;
-    uniform float uBlind;
-    varying vec2 vXZ;
-    void main() {
-      if (uBlind > 0.5) { gl_FragColor = vec4(0.0, 0.0, 0.0, uDim); return; }
-      // convex test: every edge cross-product shares a sign. Winding of the
-      // projected quad flips with the camera side, so accept either.
-      float pos = 0.0, neg = 0.0;
-      for (int i = 0; i < 4; i++) {
-        vec2 a = uPoly[i], b = uPoly[i == 3 ? 0 : i + 1];
-        float c = (b.x - a.x) * (vXZ.y - a.y) - (b.y - a.y) * (vXZ.x - a.x);
-        if (c > 0.0) pos = 1.0; else if (c < 0.0) neg = 1.0;
-      }
-      if (pos * neg == 0.0) discard;          // inside: pitch, untouched
-      gl_FragColor = vec4(0.0, 0.0, 0.0, uDim);
-    }`,
-});
-const camMesh = new THREE.Mesh(camGeo, camMat);
-camMesh.position.set((pitchBox.max.x + pitchBox.min.x) / 2, 0.02,
-                     (pitchBox.max.z + pitchBox.min.z) / 2);
-camMesh.frustumCulled = false;
-camMesh.visible = false;
-scene.add(camMesh);
+// rings, trails and shading on the pitch (effects.js)
+const effects = createEffects({ scene, pitch });
 
 const ball = ballGlb.scene;
 // a size 5 (22 cm, centre-pivot GLB) is a few pixels at pitch zoom, so the
@@ -1890,80 +1646,7 @@ ballShadow.rotation.x = -Math.PI / 2;
 ballShadow.position.y = 0.02;
 scene.add(ballShadow);
 const ballTarget = new THREE.Vector3();
-// yellow arc shown briefly when the ball jumps across a cut
-const tracePts = new Float32Array(17 * 3);
-const traceGeo = new THREE.BufferGeometry();
-traceGeo.setAttribute('position', new THREE.BufferAttribute(tracePts, 3));
-const traceLine = new THREE.Line(traceGeo,
-  new THREE.LineBasicMaterial({ color: 0xffd54a, transparent: true, opacity: 0, toneMapped: false }));
-traceLine.frustumCulled = false;
-scene.add(traceLine);
-let traceUntil = 0;
-function showTrace(from, to) {
-  const dist = from.distanceTo(to);
-  if (dist < 8) return;
-  for (let i = 0; i <= 16; i++) {
-    const t = i / 16;
-    tracePts[i * 3] = from.x + (to.x - from.x) * t;
-    tracePts[i * 3 + 1] = from.y + (to.y - from.y) * t + Math.sin(t * Math.PI) * dist * 0.12;
-    tracePts[i * 3 + 2] = from.z + (to.z - from.z) * t;
-  }
-  traceGeo.attributes.position.needsUpdate = true;
-  traceUntil = performance.now() + 2400;
-}
 
-// ---- event effects: kick pulse rings, ball flight trail, possession ring ----
-const PULSE_COLORS = { pass: 0xffffff, header: 0x7fd4ff, shot: 0xff5050,
-                       highpass: 0xffc94a, gkthrow: 0x9fffb0 };
-const pulsePool = [];
-const pulseGeo = new THREE.RingGeometry(0.42, 0.55, 32);
-for (let i = 0; i < 6; i++) {
-  const m = new THREE.Mesh(pulseGeo,
-    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, toneMapped: false,
-                                  opacity: 0, side: THREE.DoubleSide }));
-  m.rotation.x = -Math.PI / 2; m.position.y = 0.03; m.visible = false;
-  scene.add(m); pulsePool.push({ mesh: m, t0: 0 });
-}
-let pulseIdx = 0;
-function spawnPulse(x, z, color) {
-  const p = pulsePool[pulseIdx++ % pulsePool.length];
-  p.mesh.material.color.set(color);
-  p.mesh.position.set(x, 0.03, z);
-  p.mesh.scale.setScalar(1);
-  p.t0 = performance.now(); p.mesh.visible = true;
-}
-function updatePulses() {
-  const now = performance.now();
-  for (const p of pulsePool) {
-    if (!p.mesh.visible) continue;
-    const t = (now - p.t0) / 600;
-    if (t >= 1) { p.mesh.visible = false; continue; }
-    p.mesh.scale.setScalar(1 + t * 3.2);
-    p.mesh.material.opacity = 0.85 * (1 - t);
-  }
-}
-// flight trail: ring buffer of the ball's recent path, shown briefly after
-// a shot / clearance / long ball
-const TRAIL_N = 26;
-const trailPos = new Float32Array(TRAIL_N * 3);
-const trailGeo = new THREE.BufferGeometry();
-trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
-const trailMat = new THREE.LineBasicMaterial({ color: 0xff5050, transparent: true, opacity: 0, toneMapped: false });
-const trailLine = new THREE.Line(trailGeo, trailMat);
-trailLine.frustumCulled = false;
-scene.add(trailLine);
-let trailUntil = 0;
-function trailResetTo(p) {
-  for (let i = 0; i < TRAIL_N; i++) {
-    trailPos[i * 3] = p.x; trailPos[i * 3 + 1] = p.y; trailPos[i * 3 + 2] = p.z;
-  }
-}
-// possession marker under the player on the ball
-const posRing = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.7, 40),
-  new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, toneMapped: false,
-                                opacity: 0.3, side: THREE.DoubleSide }));
-posRing.rotation.x = -Math.PI / 2; posRing.position.y = 0.025; posRing.visible = false;
-scene.add(posRing);
 const ballAxis = new THREE.Vector3(), ballSpin = new THREE.Quaternion();
 const ballPrev = new THREE.Vector3();
 let leashD = Infinity;   // contact-magnet capture radius (shrinks to the touch radius)
@@ -2404,8 +2087,8 @@ let lastFrameId = -1, cutBadgeUntil = 0;
 const clock = new THREE.Clock();
 
 trace('players cloned, fetching window 0');
-win = await fetchWindow(0);
-trace('window 0 ready: ' + win.start + '..' + win.end);
+const win0 = await tracking.load(0);
+trace('window 0 ready: ' + win0.start + '..' + win0.end);
 
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);  // hidden-tab gaps must not teleport time
@@ -2435,12 +2118,13 @@ renderer.setAnimationLoop(() => {
     BALL_R = 0.11 * ballScale;
   }
   const shadowBase = ballScale / 1.6;   // the shadow disc was cut for the 1.6× ball
-  if (!ensureWindowSync(frame)) {   // window not resident: keep last picture
+  if (!tracking.ensure(frame)) {   // window not resident: keep last picture
     controls.update();
     clampAbovePitch();
     renderer.render(scene, camera);
     return;
   }
+  const win = tracking.win;
   const f0 = Math.floor(frame), i0 = f0 - win.start;
   let i1 = Math.min(i0 + 1, win.end - win.start), k = frame - f0;
   // a jump in source frame_id is a skipped untracked stoppage: never
@@ -2458,12 +2142,8 @@ renderer.setAnimationLoop(() => {
   }
   lastFrameId = curFrameId;
   cutEl.style.opacity = performance.now() < cutBadgeUntil ? 1 : 0;
-  traceLine.material.opacity = Math.max(0, (traceUntil - performance.now()) / 2400) * 0.85;
-  traceLine.visible = traceLine.material.opacity > 0.01;
-  const at = (i, slot) => {
-    const o = (i * NSLOTS + slot) * 2;
-    return { x: win.pos[o], y: win.pos[o + 1], vx: win.vel[o], vy: win.vel[o + 1] };
-  };
+  effects.tickTrace();
+  const at = tracking.at;
   // the body-pose driver (pose.js), once its data is open: the loop runs it
   // after the clips and before the ball, and the standing-clip pin stands
   // down for a posed body
@@ -2493,7 +2173,7 @@ renderer.setAnimationLoop(() => {
       // the arc shows where the ball went across a stoppage cut — but not
       // out of a goal glue (net -> kickoff; the arc would land at the
       // kickoff-taker's boots and read as a touch), and not after a seek
-      if (!goalGlueOn && !sought) showTrace(ball.position.clone(), ballTarget.clone());
+      if (!goalGlueOn && !sought) effects.showTrace(ball.position.clone(), ballTarget.clone());
       ball.position.copy(ballTarget);                 // no swoosh across a cut
     } else ball.position.lerp(ballTarget, Math.min(dt * 10, 1));
     ballShadow.position.x = ball.position.x;
@@ -2848,12 +2528,10 @@ renderer.setAnimationLoop(() => {
             performance.now() - (act.pulsedAt || 0) > 900) {
           act.pulsedAt = performance.now();
           const base = baseKey(act.key);      // a sprinting shot is still a shot
-          spawnPulse(ball.position.x, ball.position.z,
-                     PULSE_COLORS[base] ?? 0xffffff);
-          if (base === 'shot' || base === 'highpass') {
-            trailMat.color.set(PULSE_COLORS[base]);
-            trailUntil = performance.now() + 1400;
-          }
+          effects.spawnPulse(ball.position.x, ball.position.z,
+                             effects.PULSE_COLORS[base] ?? 0xffffff);
+          if (base === 'shot' || base === 'highpass')
+            effects.startTrail(effects.PULSE_COLORS[base]);
         }
         return;
       }
@@ -3244,7 +2922,7 @@ renderer.setAnimationLoop(() => {
         // pre-jump ball position means nothing.
         goalGlueOn = gg;
         if (!sought && gg.evAnchored)
-          showTrace(ball.position.clone(), new THREE.Vector3(gg.x0, gg.y0, gg.z0));
+          effects.showTrace(ball.position.clone(), new THREE.Vector3(gg.x0, gg.y0, gg.z0));
       }
       if (!gg.evAnchored && frame <= gg.kick + 0.5) {
         // through the strike the tracked pipeline + contact magnet own the
@@ -3293,23 +2971,13 @@ renderer.setAnimationLoop(() => {
   }
   ballPrev.copy(ball.position);
 
-  // trail follows the final (post-glue) ball position; a cut restarts it so
-  // the line never spans a teleport
-  if (cutNow) trailResetTo(ball.position);
-  else {
-    trailPos.copyWithin(0, 3);
-    trailPos[(TRAIL_N - 1) * 3] = ball.position.x;
-    trailPos[(TRAIL_N - 1) * 3 + 1] = ball.position.y;
-    trailPos[(TRAIL_N - 1) * 3 + 2] = ball.position.z;
-  }
-  trailGeo.attributes.position.needsUpdate = true;
-  trailMat.opacity = Math.max(0, (trailUntil - performance.now()) / 1400) * 0.8;
-  trailLine.visible = trailMat.opacity > 0.02;
-  updatePulses();
+  // trail and pulses (effects.js); the trail follows the final (post-glue)
+  // ball position
+  effects.tickTrail(ball.position, cutNow);
+  effects.updatePulses();
   const spl = span && players[span.slot - 1];
   if (spl && spl.rig.visible) {
-    posRing.visible = true;
-    posRing.position.set(spl.rig.position.x, 0.025, spl.rig.position.z);
+    effects.showRing(spl.rig.position.x, spl.rig.position.z);
     // name chip, keyed to the span rather than the frame so the
     // 10 fps possession flap cannot strobe the CSS fade
     if (chipSlot !== span.slot) {
@@ -3321,7 +2989,7 @@ renderer.setAnimationLoop(() => {
       chipEl.classList.add('on');
     }
   } else {
-    posRing.visible = false;
+    effects.hideRing();
     if (chipSlot) { chipSlot = 0; chipEl.classList.remove('on'); }
   }
 
@@ -3355,25 +3023,8 @@ renderer.setAnimationLoop(() => {
     : `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`)
     + `  (P${per})`;
   showScore(f0);
-  // ---- broadcast camera footprint ----
-  // Corners interpolate per frame like everything else, or the shadow edge
-  // judders at the feed's 10 Hz. No corners means the broadcast was not on
-  // the pitch, so the whole pitch shades.
-  if (CAM_ON) {
-    const blind = !win.cam || isNaN(win.cam[i0 * 8]);
-    camMat.uniforms.uBlind.value = blind ? 1 : 0;
-    if (!blind) {
-      const c0 = i0 * 8, c1 = i1 * 8;
-      for (let c = 0; c < 8; c += 2) {
-        const ax = win.cam[c0 + c], ay = win.cam[c0 + c + 1];
-        const bx = win.cam[c1 + c], by = win.cam[c1 + c + 1];
-        const w = toWorld(ax + ((isNaN(bx) ? ax : bx) - ax) * k,
-                          ay + ((isNaN(by) ? ay : by) - ay) * k);
-        camMat.uniforms.uPoly.value[c / 2].set(w.x, w.z);
-      }
-    }
-    camMesh.visible = true;
-  } else camMesh.visible = false;
+  // ---- broadcast camera footprint (effects.js) ----
+  effects.updateFootprint(CAM_ON, win, i0, i1, k);
 
   // ---- tv follow: aim and zoom the real camera at what it was framing ----
   // Fixed position, so only the look-at and fov move. The fov is fitted to
