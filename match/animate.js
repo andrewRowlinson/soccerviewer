@@ -490,14 +490,27 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
       else if (tier === 'jog')  { if (pace < IDLE_IN) tier = 'idle';
                                   else if (hasWalk && pace < WALK_IN) tier = 'walk';
                                   else if (pace > 6.3) tier = 'sprint'; }
-      else if (tier === 'throw' || tier === 'back') { tier = pace > idleOut ? slow : 'idle'; }
+      // (off the backpedal the jog is reachable too: a retreat that speeds
+      // up turns and jogs, instead of backpedalling at 5 m/s on 2 m/s feet)
+      else if (tier === 'throw' || tier === 'back') { tier = pace > WALK_OUT ? 'jog' : pace > idleOut ? slow : 'idle'; }
       else                      { if (pace < 5.3) tier = 'jog'; }
       // Facing: continuous blend from ball-facing (stationary) to
       // velocity-facing (moving) — a binary switch visibly snaps players.
       // The blend must finish BEFORE the walk cycle starts, or a drifting
       // player watches the ball while sliding sideways under an idle pose.
-      // Only a genuinely stationary player watches the ball.
-      const mix = hasWalk ? MathUtils.clamp((pace - 0.2) / 0.3, 0, 1)
+      // A stationary player watches the ball, and so does a man retreating
+      // from it at a walk: he backs off facing the ball, and the sector
+      // blend below makes that the backpedal or a sidestep (SkillCorner's
+      // poses, 1996435's first five minutes: of players at 0.5-2.6 m/s
+      // heading straight away from the ball about half backpedal and a
+      // quarter sidestep, whatever the distance; heading toward it, nine in
+      // ten face their heading). Hysteresis on the heading, and only below
+      // the jog: at a jog he turns and runs.
+      const along = (pl.vx * bx + pl.vz * bz) / (vl * bl);   // +1 toward the ball
+      pl.retreat = hasWalk && !!clipOf.back && tier !== 'jog' && tier !== 'sprint' && pl.ema >= 0.4
+        && (pl.retreat ? along < -0.2 : along < -0.5);
+      const mix = pl.retreat ? 0
+                : hasWalk ? MathUtils.clamp((pace - 0.2) / 0.3, 0, 1)
                           : MathUtils.clamp((pace - 0.25) / 0.4, 0, 1);
       tx = (bx / bl) * (1 - mix) + (pl.vx / vl) * mix;
       tz = (bz / bl) * (1 - mix) + (pl.vz / vl) * mix;
@@ -526,8 +539,9 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
     // it faces picks the walk, a sidestep or the backpedal (all mined, so
     // only with the asset). The sectors carry hysteresis, 10 deg each way
     // of 60 and 120, so a heading wobbling on a boundary does not flicker.
-    // Outfielders face their heading above 0.5 m/s, so this catches the
-    // lag of a turn and the man on the ball holding his facing; keepers
+    // Outfielders face their heading above 0.5 m/s unless retreating from
+    // the ball, so this catches a retreat, the lag of a turn and the man
+    // on the ball holding his facing; keepers
     // face the ball throughout, so it is their whole slow tier (their
     // retreat picks 'back' above; a retreat that is really across goes
     // to a sidestep here).
@@ -604,7 +618,7 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
     const rate = (tier === 'back' && finalKey === 'jog')
         ? -MathUtils.clamp(pace / CLIPS.jog.speed, 0.3, 0.75)
       : finalKey === 'idle' || finalKey.startsWith('turn_') ? 1
-      : SLOW.has(finalKey) ? MathUtils.clamp(pace / CLIPS[finalKey].speed, 0.35, 1.65)   // (1.65 x the walk's 1.63 m/s reaches WALK_OUT)
+      : SLOW.has(finalKey) ? MathUtils.clamp(pace / CLIPS[finalKey].speed, 0.35, Math.max(1.65, WALK_OUT / CLIPS[finalKey].speed))   // the stride reaches the jog threshold on every slow clip
       : finalKey === 'jog' || finalKey === 'carryjog' ? MathUtils.clamp(pace / CLIPS[finalKey].speed, JOG_MIN_RATE, 1.5)
       : MathUtils.clamp(pace / (CLIPS[finalKey]?.speed || CLIPS.sprint.speed), 0.8, 1.4);
     // exiting a moving one-shot (a sprinting kick's follow-through): fade
