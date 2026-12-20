@@ -287,7 +287,7 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
     }
   }
 
-  // ---- a click on a player picks them (not through the eyes, where the picture is not the user's camera) ----
+  // ---- a click on a player picks them, a second lets go (not through the eyes, where the picture is not the user's camera) ----
   // The hit test is the hover tip's: the nearest projected rig within ~22 px
   // at chest height. A drag orbits (OrbitControls has the pointer), so only
   // a press that ends within 300 ms and 5 px counts as a click.
@@ -313,7 +313,9 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
     const p = press; press = null;
     if (!p || eyeOn || performance.now() - p.at > 300 || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 5) return;
     const q = playerAt(e.clientX, e.clientY);
-    if (q && q.slot !== slot) { who.value = String(q.slot); select(q.slot); }
+    if (!q) return;
+    if (q.slot !== slot) { who.value = String(q.slot); select(q.slot); }
+    else unpick();                                             // a second click on the picked player lets go
   });
   canvas.addEventListener('pointermove', e => {
     canvas.style.cursor = !eyeOn && playerAt(e.clientX, e.clientY) ? 'pointer' : '';
@@ -325,7 +327,13 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
   eyeBtn.onclick = () => { eyeBtn.blur(); if (eyeOn) exitEye(); else enterEye(); };
   // 🚁 and tv take the camera back; so does Escape
   document.querySelectorAll('#views button[data-view]').forEach(b => b.addEventListener('click', () => exitEye()));
-  addEventListener('keydown', e => { if (e.key === 'Escape') exitEye(); });
+  // ...and a second Escape (or one outside the eye view) drops the pick,
+  // as the menu's top entry does
+  const unpick = () => { who.value = ''; select(0); };
+  addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if (eyeOn) exitEye(); else if (slot) unpick();
+  });
   const camBox = document.getElementById('cam'), camLbl = document.getElementById('camlbl');
   const camTitle = camLbl.title;
   const chipEl = document.getElementById('eyeChip');
