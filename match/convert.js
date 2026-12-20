@@ -1,5 +1,8 @@
-// Identifies SkillCorner files, converts them to parquet
-// with in-browser DuckDB, and caches them in OPFS.
+// Identifies SkillCorner files, converts them with in-browser DuckDB into
+// the common format the viewer reads (frames, players, matches and events,
+// one parquet table each; README "The common format"), and caches them in
+// OPFS. The SQL that knows the provider lives beside this file:
+// skillcorner-parser.sql (tracking + match) and skillcorner-events.sql.
 // Design rules:
 //  * files are identified by the content instead of filenames
 //  * files do not leave the browser: File buffers go straight into DuckDB's
@@ -11,9 +14,28 @@ import * as duckdb from '@duckdb/duckdb-wasm';
 import duckdbWasmUrl from '@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url';
 import duckdbWorkerUrl from '@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url';
 import parserSQL from './skillcorner-parser.sql?raw';
+import eventsSQL from './skillcorner-events.sql?raw';
 import { isPoseLine, hasPose } from './pose-store.js';
 
-const APP_ROOT = new URL('..', import.meta.url).href.replace(/\/$/, '');
+// the common format's tables, one parquet file each in the cache
+const TABLES = ['frames', 'players', 'matches', 'events'];
+
+// a provider SQL file, run verbatim, statement by statement
+async function runSQL(conn, sql) {
+  for (const stmt of sql.replace(/--[^\n]*/g, '').split(';')) {
+    if (!stmt.trim()) continue;
+    await conn.query(stmt);
+  }
+}
+
+// The app's root: one level above this file, both as served from the source
+// (match/convert.js) and as built (assets/<chunk>.js). The step up is a
+// variable on purpose: Vite rewrites a string literal inside
+// new URL(..., import.meta.url) as an asset reference, and in the dev server
+// the project root came out as an /@fs/<disk path> URL where the extensions
+// are not served; a plain URL resolves at run time on any port.
+const UP = '..';
+const APP_ROOT = new URL(UP, import.meta.url).href.replace(/\/$/, '');
 
 async function wasmUrlFor(url) {
   try {
@@ -135,6 +157,45 @@ export async function readCached(matchId, name) {
   } catch { return null; }
 }
 
+async function removeCachedFile(matchId, name) {
+  try {
+    const dir = await (await cacheRoot()).getDirectoryHandle(String(matchId));
+    await dir.removeEntry(name);
+  } catch { /* not there */ }
+}
+
+// The events table for the viewer: registers events.parquet in its DuckDB
+// and returns true, or false when the match was cached without events. A
+// match converted before events.parquet existed still holds the provider's
+// raw events.csv: that is converted here, once, the table cached beside the
+// others and the raw file removed, so the cache holds only the common format.
+export async function ensureEvents(db, conn, matchId, onStep = () => {}) {
+  const bytes = await readCached(matchId, 'events.parquet');
+  if (bytes) { await db.registerFileBuffer('events.parquet', bytes); return true; }
+  const csv = await readCached(matchId, 'events.csv');
+  if (!csv) return false;
+  onStep('converting the cached events into the common format (once)');
+  const roster = await readCached(matchId, 'players.parquet');
+  if (!roster) throw new Error(`players.parquet not in cache for match ${matchId}`);
+  await db.registerFileBuffer('events.csv', csv);
+  await db.registerFileBuffer('roster.parquet', roster);
+  try {
+    await conn.query(`CREATE TABLE players_t AS SELECT * FROM 'roster.parquet'`);
+    await runSQL(conn, eventsSQL);
+    // the table stays in DuckDB's file system for this page; a copy is cached
+    await conn.query(`COPY (SELECT * FROM events_t) TO 'events.parquet' (FORMAT PARQUET)`);
+  } finally {
+    await conn.query('DROP TABLE IF EXISTS events_t');
+    await conn.query('DROP TABLE IF EXISTS players_t');
+    await db.dropFile('events.csv').catch(() => {});
+    await db.dropFile('roster.parquet').catch(() => {});
+  }
+  await writeFile(['matches', String(matchId), 'events.parquet'],
+                  await db.copyFileToBuffer('events.parquet'));
+  await removeCachedFile(matchId, 'events.csv');
+  return true;
+}
+
 export async function cachedMatches() {
   const out = [];
   try {
@@ -202,12 +263,10 @@ export async function convertMatch({ matchBytes, trackingBytes, eventsBytes }, o
   try {
     await db.registerFileBuffer('match.json', matchBytes);
     await db.registerFileBuffer('tracking.jsonl', trackingBytes);
+    await db.registerFileBuffer('events.csv', eventsBytes);
 
     onStep('converting — parsing tracking…');
-    for (const stmt of parserSQL.replace(/--[^\n]*/g, '').split(';')) {
-      if (!stmt.trim()) continue;
-      await conn.query(stmt);
-    }
+    await runSQL(conn, parserSQL);
 
     const stats = (await conn.query(
       `SELECT (SELECT count(*) FROM frames_t) AS nf,
@@ -217,8 +276,16 @@ export async function convertMatch({ matchBytes, trackingBytes, eventsBytes }, o
     if (Number(stats.np) < 2)
       throw new Error('match.json has no players');
 
+    // the events are the extra: a file this SQL cannot read (another
+    // export's columns) costs the events, not the match
+    onStep('converting — reading events…');
+    let eventsOk = true;
+    try { await runSQL(conn, eventsSQL); }
+    catch (e) { eventsOk = false; console.warn('events not converted', e); onStep(`events not read (${e.message.split('\n')[0]}) — tracking only`); }
+    const tables = TABLES.filter(t => t !== 'events' || eventsOk);
+
     onStep('writing parquet…');
-    for (const t of ['frames', 'players', 'matches'])
+    for (const t of tables)
       await conn.query(`COPY (SELECT * FROM ${t}_t) TO '${t}.parquet' (FORMAT PARQUET)`);
 
     onStep('caching on this device…');
@@ -232,9 +299,9 @@ export async function convertMatch({ matchBytes, trackingBytes, eventsBytes }, o
       cachedAt: Date.now(),
     };
     const base = ['matches', String(matchId)];
-    for (const t of ['frames', 'players', 'matches'])
+    for (const t of tables)
       await writeFile([...base, `${t}.parquet`], await db.copyFileToBuffer(`${t}.parquet`));
-    await writeFile([...base, 'events.csv'], eventsBytes);
+    await removeCachedFile(matchId, 'events.csv');   // a match first cached before events.parquet
     await writeFile([...base, 'meta.json'], JSON.stringify(meta));
     return meta;
   } finally {

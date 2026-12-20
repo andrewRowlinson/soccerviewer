@@ -21,6 +21,7 @@ export default defineConfig({
       input: {
         index: 'index.html',
         match: 'match/index.html',
+        viewer: 'viewer/index.html',
       },
     },
   },
