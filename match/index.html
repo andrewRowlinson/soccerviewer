@@ -88,7 +88,7 @@
   <div><b>moments</b> <span class="k">jump to goals, shots &amp; set pieces</span></div>
   <div><b>raw</b> <span class="k">tracked data verbatim — no ball leash, kicks may miss</span></div>
   <div><b>names</b> <span class="k">label every player; hovering a player names them too</span></div>
-  <div><b>stadium</b> <span class="k">the stands and crowd around the pitch — scenery, not data</span></div>
+  <div><b>stadium</b> <span class="k">the stands around the pitch — scenery, not data</span></div>
   <div id="helpGaze" style="display:none"><b>player…</b> <span class="k">with body pose: pick a player there or click one on the pitch, and the pitch shades by what they can see — clear within 30° of the head's line, its pitch held within 15° of level (detail), a lighter shade to the edge of vision at 90°, dark out of view — while the others carry how long since this player last had them in view (within 90° of the head's line): <b>● now</b> in clear sight · <b>◐ now</b> at the edge of vision · a bare time out of view · <b>—</b> not in view in the last 30 s · <b>?</b> no head data; the colour ages with the number. The chip at the top names them and its arrow points the way their team attacks (up the 🚁 plan, which turns for them; through their eyes, down means behind). <kbd>Esc</kbd>, a second click on the player or the menu's top entry lets go</span><br>
        <span style="filter:grayscale(1)">🧍</span> <span class="k">through their eyes: sharp over the middle, a little soft toward the edge, in colour to the limit of the field, black beyond · <kbd>Esc</kbd>, 🚁 or <b>tv</b> to leave</span></div>
   <div id="helpIcons"><span style="color:#00F5D4">▼</span> <span class="k">camera saw them</span> ·
@@ -115,7 +115,7 @@
     <input id="cam" type="checkbox"> camera</label>
   <label id="poselbl" style="display:none" title="spheres at the joints the pose file gives — hands, feet, pelvis, head… — the ones driving the bones">
     <input id="pose" type="checkbox"> pose</label>
-  <label id="stadiumlbl" title="the stands, crowd, boards and corner flags — scenery, not data">
+  <label id="stadiumlbl" title="the stands, boards and corner flags — scenery, not data">
     <input id="stadium" type="checkbox" checked> stadium</label>
 </div>
 <div id="views">
@@ -136,6 +136,7 @@
 //                 moments menu and the running score)
 //   tracking.js   the tracked positions, in windows ahead of the playhead
 //   arms.js       hands and forearms kept out of the body
+//   feet.js       boots kept on top of the turf
 //   turf.js       standing grass near the camera
 //   scene.js      the stadium: scene, camera, renderer, controls
 //   players.js    the one body, then the 22 players (kits.js, markers.js)
@@ -169,6 +170,7 @@ import { createTracking } from './tracking.js';
 import { createScene } from './scene.js';
 import { createStadium } from './stadium.js';
 import { createArmClearance } from './arms.js';
+import { createFootClearance } from './feet.js';
 import { createTurf } from './turf.js';
 import { createEffects } from './effects.js';
 import { createUI } from './ui.js';
@@ -290,7 +292,7 @@ const tracking = createTracking({ conn, N, NSLOTS, slotByPid, FPS,
 // ---------- 5. the stadium (scene.js): scene, camera, renderer, controls, open air ----------
 const { scene, camera, renderer, governor, controls, sky, ground, sunDir } =
   createScene({ dpr: PARAMS.get('dpr'), pitch });
-// the stands, crowd, boards and corner flags (stadium.js); the checkbox, or
+// the stands, boards and corner flags (stadium.js); the checkbox, or
 // ?stadium=0, leaves the pitch in open country
 const stadium = createStadium({ scene, pitch, sunDir, ground,
   names: { home: match.home_name || 'home', away: match.away_name || 'away' } });
@@ -436,6 +438,7 @@ ui.bindPlayers({ players, camera, canvas: renderer.domElement,
                  applyKits: () => { applyKits(); stadium.setKits(ui.kits); } });
 
 const arms = window.__viewer.arms = createArmClearance(players);
+const feet = window.__viewer.feet = createFootClearance(players, restBones);
 
 // ---------- 8. the ball, the camera and the animator (ball.js, camera.js, animate.js) ----------
 // the ball (ball.js): drawn larger than life at pitch zoom, eased along its
@@ -443,7 +446,8 @@ const arms = window.__viewer.arms = createArmClearance(players);
 // into the net on a goal the track lost
 const { ball, resizeBall, trackBall, goalGlueWindow, placeBall } = createBall({
   ballGlb, scene, camera, players, effects, toWorld, NSLOTS,
-  allThrows, allHolds, allActions, goalGlues, THROW_CARRY, THROW_PRE });
+  allThrows, allHolds, allActions, goalGlues, THROW_CARRY, THROW_PRE,
+  groundShade: ground.userData.uniforms.uBall.value });
 window.__viewer.ball = ball;
 
 // how the viewing camera moves (camera.js): W A S D, the view snaps, tv
@@ -516,7 +520,7 @@ renderer.setAnimationLoop(() => {
   // the per-frame context the modules read, built once
   const ctx = { dt, tlRate, frame, f0, i0, i1, k, win, at, RAW, poseNow, sought, cutNow };
   trackBall(ctx);   // the tracked ball, eased — unless a thrower holds it (ball.js)
-  arms.restore();
+  arms.restore(); feet.restore();
   for (const pl of players) animatePlayer(pl, ctx);   // each player's body this frame (animate.js)
 
   const gg = goalGlueWindow(ctx);   // the goal-line glue's window (ball.js), before the pose
@@ -528,6 +532,7 @@ renderer.setAnimationLoop(() => {
   const fid = win.frameIds[i0] + (win.frameIds[i1] - win.frameIds[i0]) * k;
   const hookCtx = { dt, frameId: fid, playing: ui.playing, speed: ui.speed, players, slotByPid, scene, raw: RAW };
   if (poseNow) poseNow.apply(hookCtx);
+  feet.clear();   // no boot under the turf, whatever mix of clip and pose the body is (feet.js)
   arms.clear(!RAW, sought || cutNow ? 0 : dt);   // hands and forearms out of the body (arms.js); raw leaves them where the data has them
 
   // ---- who is on the ball: the possession span this frame ----

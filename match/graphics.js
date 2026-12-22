@@ -317,6 +317,11 @@ const GROUND_FRAG = /* glsl */`
     float line = 1.0 - smoothstep(lw * 0.5 - fw, lw * 0.5 + fw, sd);
     float lum = dot(sampledDiffuseColor.rgb, vec3(0.33));
     diffuseColor.rgb = mix(diffuseColor.rgb, uLine * (0.88 + 0.6 * lum), line * 0.96);
+    // the sky the ball hides from this spot: all of it where it rests, and
+    // less with the square of its height as it rises
+    vec3 toBall = uBall.xyz - vec3(vWorldPos3.x, 0.0, vWorldPos3.z);
+    float far = max(length(toBall), 1e-3);
+    diffuseColor.rgb *= 1.0 - 0.62 * min(1.0, uBall.w * uBall.w * toBall.y / (far * far * far));
   }
 `;
 // the ground's colours and markings on a standard material (the turf's
@@ -330,7 +335,7 @@ export function patchGround(shader, uniforms) {
 uniform float uHalfL, uHalfW, uStripeW;
 uniform sampler2D uNoise;
 uniform vec3 uTint, uLine;
-uniform vec4 uPaved;
+uniform vec4 uPaved, uBall;
 varying vec3 vWorldPos3;
 float sdBox(vec2 p, vec2 b) {
   vec2 q = abs(p) - b;
@@ -360,6 +365,7 @@ export function makeGround({ halfL, halfW, grass, noise, size = 4000 }) {
     uStripeW: { value: 2 * halfL / 18 },
     uNoise: { value: noise },
     uPaved: { value: new THREE.Vector4(0, 0, 0, 0) },   // (w defaults to 1)
+    uBall: { value: new THREE.Vector4(0, 1, 0, 0) },    // the ball's centre and radius (ball.js)
     uTint: { value: new THREE.Color(1.28, 1.16, 1.0) },
     uLine: { value: new THREE.Color(0.95, 0.95, 0.93) },
   };
@@ -587,6 +593,75 @@ export function patchKitMaterial(mat, uniforms) {
       + shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n' + KIT_FRAG);
   };
   mat.customProgramCacheKey = () => 'sv-kit';
+}
+
+// ---------- the ball ----------
+// The model is a plain sphere with a football printed on it. Its pattern is
+// the standard one, 12 pentagons and 20 hexagons square to the model's axes,
+// so the seams are worked out here from the direction of each point: sharp at
+// any zoom, with grooves and puffed panels for the light to catch. From afar,
+// where a seam is thinner than a pixel, the print takes over
+const BALL_HEAD = /* glsl */`
+varying vec3 vBallDir, vBallWorld;
+uniform mat3 normalMatrix;
+const float GR = 1.6180340;
+vec3 best1, best2; float s1, s2;
+void panel(vec3 d, vec3 c) {
+  float s = dot(d, c);
+  if (s > s1) { s2 = s1; best2 = best1; s1 = s; best1 = c; }
+  else if (s > s2) { s2 = s; best2 = c; }
+}
+// a panel's centre over its distance from the ball's middle: the greatest
+// dot product is the panel a point lies on, and equal ones are a seam
+void panels(vec3 d) {
+  s1 = s2 = -9.0; best1 = best2 = vec3(0.0);
+  const float P = 0.5257311 / 2.32744, H = 0.3568221 / 2.26728, C = 0.5773503 / 2.26728;
+  for (int i = 0; i < 4; i++) {
+    float a = (i & 1) == 0 ? 1.0 : -1.0, b = (i & 2) == 0 ? 1.0 : -1.0;
+    panel(d, vec3(0.0, a, b * GR) * P); panel(d, vec3(a, b * GR, 0.0) * P); panel(d, vec3(b * GR, 0.0, a) * P);
+    vec2 h = vec2(a, b * GR * GR) * H;
+    panel(d, vec3(h.x, 0.0, h.y)); panel(d, vec3(0.0, h.y, h.x)); panel(d, vec3(h.y, h.x, 0.0));
+    panel(d, vec3(a, b, 1.0) * C); panel(d, vec3(a, b, -1.0) * C);
+  }
+}
+float grain(vec3 p) {
+  vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  #define GH(o) fract(sin(dot(i + o, vec3(127.1, 311.7, 74.7))) * 43758.5453)
+  return mix(mix(mix(GH(vec3(0,0,0)), GH(vec3(1,0,0)), f.x), mix(GH(vec3(0,1,0)), GH(vec3(1,1,0)), f.x), f.y),
+             mix(mix(GH(vec3(0,0,1)), GH(vec3(1,0,1)), f.x), mix(GH(vec3(0,1,1)), GH(vec3(1,1,1)), f.x), f.y), f.z);
+}
+`;
+export function patchBall(mat) {
+  mat.onBeforeCompile = shader => {
+    softenTerminator(shader);
+    shader.vertexShader = 'varying vec3 vBallDir, vBallWorld;\n' + shader.vertexShader.replace('#include <fog_vertex>',
+      '#include <fog_vertex>\n  vBallDir = position; vBallWorld = (modelMatrix * vec4(position, 1.0)).xyz;');
+    shader.fragmentShader = BALL_HEAD + shader.fragmentShader
+      .replace('#include <map_fragment>', `#include <map_fragment>
+  vec3 bd = normalize(vBallDir);
+  panels(bd);
+  vec3 across = best1 - best2;
+  float seam = (s1 - s2) / length(across);                      // to the nearest seam, in ball radii
+  float px = length(fwidth(bd)) * 0.7, near = 1.0 - smoothstep(0.03, 0.08, px);
+  bool black = dot(best1, best1) < 0.19;
+  float line = 1.0 - smoothstep(0.010 - px * 0.5, 0.020 + px * 0.5, seam);
+  vec3 skin = (black ? vec3(0.012) : vec3(0.86, 0.86, 0.84)) * (1.0 - 0.22 * exp(-seam / 0.035));
+  diffuseColor.rgb = mix(diffuseColor.rgb, mix(skin, vec3(0.035), line), near);
+  // the turf under it hides the sky from its underside
+  diffuseColor.rgb *= mix(0.5, 1.0, smoothstep(0.0, 0.11, vBallWorld.y));`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+  {
+    vec3 up = normalize(across - bd * dot(across, bd));           // uphill, away from the seam
+    float x = seam / 0.024;
+    float slope = 0.9 * x * exp(-x * x) + 0.20 * exp(-seam / 0.09);
+    const float G = 95.0; const vec2 e = vec2(0.35, 0.0);
+    float g0 = grain(bd * G);
+    vec3 rough = vec3(grain(bd * G + e.xyy), grain(bd * G + e.yxy), grain(bd * G + e.yyx)) - g0;
+    vec3 nb = bd - up * slope * near - rough * 0.16 * (1.0 - smoothstep(0.003, 0.009, px));
+    normal = normalize(normalMatrix * nb);
+  }`);
+  };
+  mat.customProgramCacheKey = () => 'sv-ball';
 }
 
 // ---------- shadows ----------

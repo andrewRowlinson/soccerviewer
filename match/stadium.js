@@ -1,30 +1,27 @@
-// The ground around the pitch: advertising boards, a bowl of seats with its
-// crowd, a roof, and the corner flags. createStadium({ scene, pitch, sunDir,
-// fog, names }) builds it once; setKits(kits) dyes the home and away
-// supporters, the boards and the flags whenever the kits change.
+// The ground around the pitch: advertising boards, a bowl of empty seats, a
+// roof, and the corner flags. createStadium({ scene, pitch, sunDir, ground,
+// names }) builds it once; setKits(kits) dyes the boards, the trim and the
+// flags whenever the kits change.
 //
 // The stadium is solid from outside too, wall and roof, but it never blocks a
 // view of the pitch: each pixel of it is dropped when the line of sight goes
 // on through it into the air over the pitch (CUT below), so a camera behind a
-// stand sees that stand cut away along its own sightline. The bowl is one profile swept round
-// a rounded rectangle; the crowd is one upright strip per row, whose shader
-// picks a figure and its colours for each seat (assets/crowd.png, rendered by
-// scripts/blender/render_crowd.py). About 6,000 triangles in five draws.
+// stand sees that stand cut away along its own sightline. The bowl is one
+// profile swept round a rounded rectangle, in three draws.
 //
 // The players must stay the brightest things in the picture, whatever they
-// wear: the seats are slate, the crowd's colours are muted and the boards are
-// dark, with the clubs' colours only as an edge.
+// wear: the seats are slate and the boards are dark, with the clubs' colours
+// only as an edge.
 //
-// It is scenery, not data: no feed says who sat where, or what the real
-// ground looked like. ?stadium=0 leaves it out.
+// It is scenery, not data: no feed says what the real ground looked like.
+// ?stadium=0 leaves it out.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import crowdUrl from './assets/crowd.png?url';
 
 const ROWS = 22, TREAD = 0.80, RISE = 0.44;   // the rake stays under the tv camera's line to the near touchline
 const FRONT = 1.6, FRONT_H = 1.2;             // the first row behind and above the boards
 const BACK = FRONT + ROWS * TREAD, BACK_H = FRONT_H + ROWS * RISE;
-const BOARD_H = 0.9, SEAT_W = 0.62, FIG_H = 2.2;
+const BOARD_H = 0.9, SEAT_W = 0.62;
 
 // ---------- the sweep ----------
 // Stations round a rounded rectangle, anticlockwise from the middle of the
@@ -54,21 +51,23 @@ function stations(a, b, r) {
   return out;
 }
 // A band between two profile points (offset outward, height), front towards
-// the pitch. uv = (metres round the ring at this offset, v), normal = the
+// the pitch. uv = (metres round the ring along the band's middle, v), so that
+// aisles and ribs run straight up it, corners included; the ring is taken as
+// a whole number of 15 m blocks, so it closes on itself. normal = the
 // horizontal direction the band faces. out: the front is the outside.
 function band(st, [d0, y0], [d1, y1], v0 = 0, v1 = 1, out = false) {
   const pos = [], uv = [], nrm = [], idx = [];
-  let s0 = 0, s1 = 0;
+  const mid = (d0 + d1) / 2;
+  let s = 0;
   st.forEach((p, i) => {
     const at = d => [p.x + p.nx * d, p.z + p.nz * d];
     const [x0, z0] = at(d0), [x1, z1] = at(d1);
     if (i) {
       const q = st[i - 1];
-      s0 += Math.hypot(x0 - q.x - q.nx * d0, z0 - q.z - q.nz * d0);
-      s1 += Math.hypot(x1 - q.x - q.nx * d1, z1 - q.z - q.nz * d1);
+      s += Math.hypot(p.x - q.x + (p.nx - q.nx) * mid, p.z - q.z + (p.nz - q.nz) * mid);
     }
     pos.push(x0, y0, z0, x1, y1, z1);
-    uv.push(s0, v0, s1, v1);
+    uv.push(s, v0, s, v1);
     const f = out ? 1 : -1;
     nrm.push(f * p.nx, 0, f * p.nz, f * p.nx, 0, f * p.nz);
     if (i) {
@@ -77,12 +76,14 @@ function band(st, [d0, y0], [d1, y1], v0 = 0, v1 = 1, out = false) {
       else idx.push(k - 2, k, k - 1, k, k + 1, k - 1);
     }
   });
+  const length = Math.round(s / 15) * 15;
+  for (let i = 0; i < uv.length; i += 2) uv[i] *= length / s;
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   g.setIndex(idx);
-  g.userData.length = s0;
+  g.userData.length = length;
   return g;
 }
 
@@ -120,11 +121,6 @@ bool hidesPitch() {
   return t1 > max(t0, 1.0);
 }
 #define CUT if (hidesPitch()) discard;
-float hash(vec2 p) {
-  vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
-  q += dot(q, q.yzx + 33.33);
-  return fract((q.x + q.y) * q.z);
-}
 // an aisle of steps every 15 m
 float aisle(float s) { return step(abs(mod(s, 15.0) - 7.5), 0.65); }
 float roofShade(float row) { return 1.0 - 0.5 * smoothstep(${(ROWS * 0.45).toFixed(1)}, ${ROWS.toFixed(1)}, row); }
@@ -150,53 +146,6 @@ void main() {
   vec3 col = mix(concrete, uSeat * (0.8 + 0.3 * r), seat * (1.0 - a));
   col = mix(col, concrete * 1.5, a);
   gl_FragColor = vec4(col * (0.50 + 0.75 * vSun) * roofShade(row), 1.0);
-${TAIL}}`;
-const CROWD = HEAD + /* glsl */`
-uniform sampler2D uAtlas;
-uniform vec3 uHome, uAway;
-uniform float uRing;
-vec3 clothes(float h) {
-  h *= 8.0;
-  if (h < 1.0) return vec3(0.02, 0.025, 0.04);
-  if (h < 2.0) return vec3(0.55, 0.55, 0.53);
-  if (h < 3.0) return vec3(0.05, 0.09, 0.20);
-  if (h < 4.0) return vec3(0.16, 0.17, 0.19);
-  if (h < 5.0) return vec3(0.30, 0.05, 0.05);
-  if (h < 6.0) return vec3(0.10, 0.20, 0.32);
-  if (h < 7.0) return vec3(0.33, 0.28, 0.20);
-  return vec3(0.06, 0.12, 0.08);
-}
-void main() {
-  CUT
-  float row = floor(vUv2.y), s = vUv2.x;
-  float cell = floor(s / ${SEAT_W});
-  vec2 f = vec2(fract(s / ${SEAT_W}), fract(vUv2.y));
-  vec2 id = vec2(cell, row);
-  float h1 = hash(id), h2 = hash(id + 71.3), h3 = hash(id + 193.7), h4 = hash(id + 311.1);
-  // full by the halfway line and low down, thinner at the back and in the corners
-  float busy = 0.84 - 0.20 * row / ${ROWS.toFixed(1)} - 0.18 * hash(vec2(floor(s / 15.0), 5.0));
-  if (h1 > busy || aisle((cell + 0.5) * ${SEAT_W}) > 0.5) discard;
-  // three in four sit; the others are the last four figures of the atlas
-  float fig = h2 < 0.88 ? floor(h2 / 0.88 * 12.0) : 12.0 + floor((h2 - 0.88) / 0.12 * 4.0);
-  if (h3 > 0.5) f.x = 1.0 - f.x;
-  vec2 grid = vec2(1.0 / 8.0, 0.5);
-  vec2 at = (vec2(mod(fig, 8.0), 1.0 - floor(fig / 8.0)) + clamp(f, 0.015, 0.985)) * grid;
-  // the derivatives of the unbroken coordinate, or every seat edge drops a mip
-  vec2 flow = vec2(s / ${SEAT_W}, vUv2.y) * grid;
-  vec4 t = texture2DGradEXT(uAtlas, at, dFdx(flow), dFdy(flow));
-  if (t.a < 0.3) discard;
-  // the away end is one block of the bowl; home colours thin out elsewhere
-  float along = s / uRing;
-  float away = step(abs(along - 0.17), 0.045);
-  vec3 shirt = clothes(h3 * 0.999);
-  if (away > 0.5) { if (h4 < 0.72) shirt = uAway; }
-  else if (h4 < 0.26) shirt = uHome;
-  vec3 skin = mix(vec3(0.62, 0.38, 0.26), vec3(0.12, 0.055, 0.03), h2 * h2);
-  vec3 dark = mix(vec3(0.02, 0.018, 0.02), vec3(0.08, 0.09, 0.13), h4);
-  vec3 col = shirt * t.g + skin * t.b + dark * clamp(1.0 - t.g - t.b, 0.0, 1.0);
-  col *= t.r * (0.85 + 1.1 * vSun) * roofShade(row) * (0.85 + 0.3 * h1);
-  col = mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, 0.68) * 0.66;
-  gl_FragColor = vec4(col, clamp((t.a - 0.5) / max(fwidth(t.a), 0.05) + 0.5, 0.0, 1.0));
 ${TAIL}}`;
 const PLAIN = HEAD + /* glsl */`
 uniform vec3 uHome;
@@ -297,7 +246,7 @@ export function createStadium({ scene, pitch, sunDir, ground, names }) {
     // inside the rounded corners of the boards
     uClear: { value: new THREE.Vector2(HALF_L + 4.8, HALF_W + 3.8) },
     uSunDir: { value: sunDir }, uFog: { value: scene.fog.color }, uFogDensity: { value: scene.fog.density },
-    uHome: { value: new THREE.Color() }, uAway: { value: new THREE.Color() }, uSeat: { value: new THREE.Color(0.075, 0.095, 0.125) },
+    uHome: { value: new THREE.Color() }, uSeat: { value: new THREE.Color(0.075, 0.095, 0.125) },
   };
   const group = new THREE.Group();
   const add = (geo, fragmentShader, uniforms = {}, more = {}) => {
@@ -329,21 +278,7 @@ export function createStadium({ scene, pitch, sunDir, ground, names }) {
     band(st, [outer, 0], [outer, RY + 0.4], 4, 4.9, true),
     band(st, [outer, RY + 0.4], [BACK - 12.5, RY + 2.5], 5, 5, true),
   ]), PLAIN);
-  const slope = band(st, [FRONT, FRONT_H], [BACK, BACK_H], 0, ROWS);
-  add(slope, SEATS);
-
-  // the crowd: a strip per row, v = row + height up the figure
-  const strips = [];
-  for (let r = 0; r < ROWS; r++) {
-    const d = FRONT + (r + 0.55) * TREAD, y = FRONT_H + r * RISE;
-    strips.push(band(st, [d, y], [d, y + FIG_H], r + 0.001, r + 0.999));
-  }
-  const atlas = new THREE.TextureLoader().load(crowdUrl, () => { crowd.visible = true; });
-  atlas.colorSpace = THREE.NoColorSpace;
-  atlas.anisotropy = 4;
-  const crowd = add(mergeGeometries(strips), CROWD,
-    { uAtlas: { value: atlas }, uRing: { value: slope.userData.length } }, { alphaToCoverage: true });
-  crowd.visible = false;                      // until its picture is here
+  add(band(st, [FRONT, FRONT_H], [BACK, BACK_H], 0, ROWS), SEATS);
   scene.add(group);
 
   const flags = cornerFlags(HALF_L, HALF_W);
@@ -352,7 +287,6 @@ export function createStadium({ scene, pitch, sunDir, ground, names }) {
   function setKits(kits) {
     const home = kits[1].shirt, away = kits[2].shirt;
     shared.uHome.value.set(home);
-    shared.uAway.value.set(away);
     flags.clothMat.color.set(home);
     flags.clothMat.emissive.set(home).multiplyScalar(0.22);   // sun through thin cloth
     paintBoards(canvas, [
