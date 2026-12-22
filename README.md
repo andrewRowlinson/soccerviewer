@@ -67,7 +67,7 @@ in possession.
 
 With body-pose data loaded, each body follows the joints SkillCorner resolved, so a keeper's dive and a thrower's arms over the head come from the data; the model keeps its own limb lengths and takes only the directions. The double green marker above a player means the body is pose data; a single yellow marker means only the position is. The **pose** button shows the joints themselves. Where the joints drop out, the body blends back to the animation clips.
 
-The **raw** button turns the corrections off, so players and the ball follow the tracked positions as recorded: no ball snapping, so kicks may miss. Body pose stays on, being tracked data itself, which is why in raw mode the ball can hang beside a thrower whose hands are already up.
+The **raw** button turns the corrections off, so players and the ball follow the tracked positions as recorded: no ball snapping, so kicks may miss. Arms are also left where the data has them, even inside the body. Body pose stays on, being tracked data itself, which is why in raw mode the ball can hang beside a thrower whose hands are already up.
 
 The **camera** button shades the part of the pitch the broadcast could not see.
 The position of anyone standing in the shade is an extrapolated guess, which is also what the ✕ mark above a player means.
@@ -140,6 +140,7 @@ The SkillCorner converter is `match/skillcorner-parser.sql` (the tracking, the r
 | `match/moments.js` | the moments menu and the running score |
 | `match/tracking.js` | the tracked positions, read in windows ahead of the playhead |
 | `match/scene.js`, `match/graphics.js` | the stadium: scene, camera, renderer, controls; the sky, the grass, the goals and the kit shader |
+| `match/arms.js` | keeps hands and forearms out of the body: once the clip or the tracked pose is on a player, each arm is turned by the least that clears the shirt and shorts; off in **raw** |
 | `match/stadium.js` | the ground around the pitch: boards, stands, crowd, roof and corner flags, cut away wherever they would hide the pitch; scenery, not data. the **stadium** checkbox turns it off, and `?stadium=0` starts without it |
 | `match/clips.js` | the animation clips, and the timing that lands each clip's contact on the event frame |
 | `match/kits.js`, `match/markers.js` | shirt colours and textures; the markers and labels above the head |

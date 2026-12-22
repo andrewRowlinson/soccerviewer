@@ -46,6 +46,7 @@ import { createPitch } from '../match/pitch.js';
 import { createScene } from '../match/scene.js';
 import { adoptBody, createPlayers } from '../match/players.js';
 import { buildMinedClips } from '../match/mined.js';
+import { createArmClearance } from '../match/arms.js';
 import { loadClips, CLIPS, ACTION_CLIPS } from '../match/clips.js';
 import ballUrl from '../match/assets/ball.glb?url';
 import clipsUrl from '../match/assets/clips.glb?url';
@@ -78,6 +79,7 @@ const match = { home_kit: '#f08a24', home_number: '#ffffff', away_kit: '#ffffff'
 const ui = { kits: { 1: { shirt: '#f08a24', gk: '#3fae6c' } }, names: false, clips: false, frame: 0 };
 const { players, showPlayer } = createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, camera, match, ui, actionsBySlot: new Map() });
 window.__viewer.players = players;
+const arms = window.__viewer.arms = createArmClearance(players);
 for (const pl of players) {
   pl.rig.position.set(0, 0, 0); pl.rig.rotation.y = 0;
   // no tracking here, so no status icon above the head
@@ -169,11 +171,13 @@ renderer.setAnimationLoop(() => {
   const pl = who();
   showPlayer(pl, true, dt);
   pl.icoTracked.visible = false;
+  arms.restore();
   if (action) {
     if (freeze.checked) { action.time = +frac.value * (current.clip.duration - 1e-4); action.paused = true; pl.mixer.update(0); }
     else { action.paused = false; pl.mixer.update(dt * +speed.value); }
   }
   pl.rig.updateMatrixWorld(true);
+  arms.clear(window.__viewer.armsOff !== true, freeze.checked ? 0 : dt);
   for (const h of hooks) h(dt);
   controls.update();
   renderer.render(scene, camera);
