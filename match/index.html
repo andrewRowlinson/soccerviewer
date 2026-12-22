@@ -84,7 +84,7 @@
   canvas.shaped, #recOverlay { position: fixed; left: var(--rec-x); top: var(--rec-y); }
   canvas.shaped { outline: 2px solid #ff4d4f; }
   #recOverlay { width: var(--rec-w); height: var(--rec-h); pointer-events: none; }
-  #recOpts { position: fixed; right: 56px; z-index: 6; box-sizing: border-box; width: 19em; max-width: calc(100vw - 68px);
+  #recOpts { position: fixed; right: 56px; z-index: 6; box-sizing: border-box; width: 23em; max-width: calc(100vw - 68px);
              display: flex; flex-direction: column; gap: 10px; padding: 14px 16px;
              background: #1b212b; border: 1px solid #39424f; border-radius: 12px; }
   #recOpts fieldset { border: 0; margin: 0; padding: 0; display: flex; gap: 6px; }
@@ -92,8 +92,7 @@
   #recOpts fieldset label:has(:checked) { border-color: #4fc3f7; background: #24384a; }
   #recOpts fieldset label:has(:focus-visible) { outline: 2px solid #4fc3f7; }
   #recOpts fieldset input { position: absolute; opacity: 0; pointer-events: none; }
-  #recOpts fieldset small { display: block; color: #8ab; }
-  #recSizeNote { color: #8ab; margin-top: -4px; text-align: center; }
+  #recOpts fieldset small { display: block; color: #8ab; white-space: nowrap; }
   #recOpts input[type=text], #recOpts select { width: 100%; box-sizing: border-box; font: inherit; color: #eee;
              background: #2e3540; border: 1px solid #4a5260; border-radius: 6px; padding: 5px 8px; }
   #recDone { background: #1b212b; color: #eee; border: 1px solid #39424f; border-radius: 12px; padding: 16px; max-width: min(92vw, 860px); }
@@ -163,12 +162,11 @@
     <label><input type="radio" name="recShape" value="square">square<small>1:1</small></label>
     <label><input type="radio" name="recShape" value="tall">tall<small>9:16</small></label>
   </fieldset>
-  <fieldset aria-label="file size, for 10 seconds of video">
-    <label title="softer grass, for messages"><input type="radio" name="recSize" value="small">small<small></small></label>
-    <label><input type="radio" name="recSize" value="standard" checked>standard<small></small></label>
-    <label title="the sharpest grass"><input type="radio" name="recSize" value="best">best<small></small></label>
+  <fieldset aria-label="quality, with the file size for 10 seconds of video">
+    <label title="softer grass, a smaller file for messages"><input type="radio" name="recQuality" value="low">low<small></small></label>
+    <label><input type="radio" name="recQuality" value="standard" checked>standard<small></small></label>
+    <label title="the sharpest grass"><input type="radio" name="recQuality" value="best">best<small></small></label>
   </fieldset>
-  <small id="recSizeNote">file size for 10 seconds of video</small>
   <label><input id="recHud" type="checkbox" checked> score, clock and player names</label>
   <input id="recCaption" type="text" maxlength="80" placeholder="caption (optional)" aria-label="caption">
   <label id="recMomentRow">record a whole moment
