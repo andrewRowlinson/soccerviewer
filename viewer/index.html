@@ -46,7 +46,7 @@ import { createPitch } from '../match/pitch.js';
 import { createScene } from '../match/scene.js';
 import { adoptBody, createPlayers } from '../match/players.js';
 import { buildMinedClips } from '../match/mined.js';
-import { createArmClearance } from '../match/arms.js';
+import { createArmCollisions } from '../match/collisions.js';
 import { createTurf } from '../match/turf.js';
 import { loadClips, CLIPS, ACTION_CLIPS } from '../match/clips.js';
 import ballUrl from '../match/assets/ball.glb?url';
@@ -81,7 +81,7 @@ const match = { home_kit: '#f08a24', home_number: '#ffffff', away_kit: '#ffffff'
 const ui = { kits: { 1: { shirt: '#f08a24', gk: '#3fae6c' } }, names: false, clips: false, frame: 0 };
 const { players, showPlayer } = createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, camera, match, ui, actionsBySlot: new Map() });
 window.__viewer.players = players;
-const arms = window.__viewer.arms = createArmClearance(players);
+const arms = window.__viewer.arms = createArmCollisions(players);
 for (const pl of players) {
   pl.rig.position.set(0, 0, 0); pl.rig.rotation.y = 0;
   // no tracking here, so no status icon above the head

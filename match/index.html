@@ -135,8 +135,7 @@
 //   events.js     what each player does at each event (moments.js: the
 //                 moments menu and the running score)
 //   tracking.js   the tracked positions, in windows ahead of the playhead
-//   arms.js       hands and forearms kept out of the body
-//   feet.js       boots kept on top of the turf
+//   collisions.js hands and forearms kept out of the body, boots out of the turf
 //   turf.js       standing grass near the camera
 //   scene.js      the stadium: scene, camera, renderer, controls
 //   players.js    the one body, then the 22 players (kits.js, markers.js)
@@ -169,8 +168,7 @@ import { loadEvents, emptyEvents } from './events.js';
 import { createTracking } from './tracking.js';
 import { createScene } from './scene.js';
 import { createStadium } from './stadium.js';
-import { createArmClearance } from './arms.js';
-import { createFootClearance } from './feet.js';
+import { createArmCollisions, createFootCollisions } from './collisions.js';
 import { createTurf } from './turf.js';
 import { createEffects } from './effects.js';
 import { createUI } from './ui.js';
@@ -437,8 +435,8 @@ window.__viewer.players = players;
 ui.bindPlayers({ players, camera, canvas: renderer.domElement,
                  applyKits: () => { applyKits(); stadium.setKits(ui.kits); } });
 
-const arms = window.__viewer.arms = createArmClearance(players);
-const feet = window.__viewer.feet = createFootClearance(players, restBones);
+const arms = window.__viewer.arms = createArmCollisions(players);
+const feet = window.__viewer.feet = createFootCollisions(players, restBones);
 
 // ---------- 8. the ball, the camera and the animator (ball.js, camera.js, animate.js) ----------
 // the ball (ball.js): drawn larger than life at pitch zoom, eased along its
@@ -532,8 +530,8 @@ renderer.setAnimationLoop(() => {
   const fid = win.frameIds[i0] + (win.frameIds[i1] - win.frameIds[i0]) * k;
   const hookCtx = { dt, frameId: fid, playing: ui.playing, speed: ui.speed, players, slotByPid, scene, raw: RAW };
   if (poseNow) poseNow.apply(hookCtx);
-  if (!RAW) feet.clear();   // no boot under the turf, whatever mix of clip and pose the body is (feet.js); raw leaves it
-  arms.clear(!RAW, sought || cutNow ? 0 : dt);   // hands and forearms out of the body (arms.js); raw leaves them where the data has them
+  if (!RAW) feet.clear();   // no boot under the turf, whatever mix of clip and pose the body is (collisions.js); raw leaves it
+  arms.clear(!RAW, sought || cutNow ? 0 : dt);   // hands and forearms out of the body (collisions.js); raw leaves them where the data has them
 
   // ---- who is on the ball: the possession span this frame ----
   let span = null;

@@ -140,8 +140,7 @@ The SkillCorner converter is `match/skillcorner-parser.sql` (the tracking, the r
 | `match/moments.js` | the moments menu and the running score |
 | `match/tracking.js` | the tracked positions, read in windows ahead of the playhead |
 | `match/scene.js`, `match/graphics.js` | the stadium: scene, camera, renderer, controls; the sky, the grass, the goals and the kit shader |
-| `match/feet.js` | keeps boots on top of the turf: once a player's body is final it is lifted by however far its lowest boot is under; off in **raw** |
-| `match/arms.js` | keeps hands and forearms out of the body: once the clip or the tracked pose is on a player, each arm is turned by the least that clears the shirt and shorts; off in **raw** |
+| `match/collisions.js` | what a body may not pass through, once the clip or the tracked pose is on a player: each arm is turned by the least that clears the shirt and shorts, and the body is lifted by however far its lowest boot is under the turf; off in **raw** |
 | `match/turf.js` | standing blades of grass near a low camera, carrying the ground's stripes, lines and shadows; none from higher up, or while the **camera** or **player** shading is on the turf |
 | `match/stadium.js` | the ground around the pitch: boards, stands, roof and corner flags, cut away wherever they would hide the pitch; scenery, not data. The **stadium** checkbox turns it off, and `?stadium=0` starts without it |
 | `match/clips.js` | the animation clips, and the timing that lands each clip's contact on the event frame |

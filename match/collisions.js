@@ -1,14 +1,21 @@
-// Arms kept out of the body. A clip was animated on a slimmer figure, two
-// clips blend halfway through each other, and the tracked wrists are the
-// noisiest joints there are, so a hand can end up inside the shirt. Once the
-// pose is final, each forearm and hand is tested against the trunk and the
-// thighs, and the arm is turned by the least that brings it out.
+// What a body may not pass through: its arms the trunk and thighs, its boots
+// the turf. Both corrections run each frame once the clip and the tracked
+// pose are on the player, whichever put him there, and raw mode leaves both
+// out.
+import * as THREE from 'three';
+import { HULLS, makeRetarget } from './pose.js';
+
+// ---------- arms against the body ----------
+// A clip was animated on a slimmer figure, two clips blend halfway through
+// each other, and the tracked wrists are the noisiest joints there are, so a
+// hand can end up inside the shirt. Each forearm and hand is tested against
+// the trunk and the thighs, and the arm is turned by the least that brings it
+// out.
 //
 // Both shapes are measured once from the model in its bind pose:
 //   a body part   how far the kit reaches from the bone's axis, by height
 //                 along the bone and direction round it (a polar map)
 //   the forearm   points on its skin, elbow to fingertips
-import * as THREE from 'three';
 
 const SECTORS = 24, SLAB = 0.03;            // the polar maps: 15 degrees by 3 cm
 const MARGIN = 0.008;                       // m of air between skin and cloth
@@ -82,7 +89,7 @@ function measureForearm(skin, bone) {
   return { pts: [...out], length: -end };
 }
 
-// createArmClearance(players) -> { restore(), clear(on, dt), parts, reachAt }
+// createArmCollisions(players) -> { restore(), clear(on, dt), parts, reachAt }
 //   restore: before the mixers run, the arms go back to what the clip and
 //   the pose gave them (the mixer writes a bone only when its value changes,
 //   so a turn left in would be taken for the clip's own)
@@ -90,7 +97,7 @@ function measureForearm(skin, bone) {
 //   since the last frame: each arm starts from the turn it had then, or a hand
 //   deep inside would come out in front one frame and behind the next. No dt
 //   (a seek, a cut) solves the frame on its own
-export function createArmClearance(players) {
+export function createArmCollisions(players) {
   const meshes = {};
   players[0].rig.traverse(o => { if (o.isSkinnedMesh) meshes[o.material.name] = o; });
   const parts = PARTS.map(p => measurePart(meshes.kit, p));
@@ -190,4 +197,56 @@ export function createArmClearance(players) {
     }
   }
   return { restore, clear, parts, reachAt };
+}
+
+// ---------- boots against the turf ----------
+// The tracked pose and the mined clips are each set down on the ground by
+// themselves, but the mix of two bodies that both stand on it need not: while
+// a player goes from one to the other his toes dipped up to 11 cm under. So
+// the lowest point of his boots is found and, if it is under the turf, the
+// whole body is lifted by that much. Never pushed down: a jump is a jump.
+
+// createFootCollisions(players, restBones) -> { restore(), clear() }
+//   restore(): before the clips move the bones, takes last frame's lift back
+//   clear(): after clips and pose, before anything reads the bones
+export function createFootCollisions(players, restBones) {
+  const { natW } = makeRetarget(restBones);
+  const p = new THREE.Vector3(), o = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
+  // the boot's hull (pose.js), from the natural pose's frame into the bone's own
+  const FEET = ['left_ankle', 'right_ankle'].map(name => {
+    const back = natW[name].clone().invert();
+    return [name, HULLS[name].map(v => v.clone().applyQuaternion(back))];
+  });
+  const state = new Map();                                       // player -> { feet, body, was, up }
+  function bonesOf(pl) {
+    let st = state.get(pl);
+    if (!st) {
+      const b = {};
+      pl.rig.traverse(n => { if (n.isBone) b[n.name] = n; });
+      st = { feet: FEET.filter(([n]) => b[n]).map(([n, pts]) => [b[n], pts]), body: b.body, was: new THREE.Vector3(), up: false };
+      state.set(pl, st);
+    }
+    return st;
+  }
+  function restore() {
+    for (const st of state.values()) if (st.up) { st.body.position.copy(st.was); st.up = false; }
+  }
+  function clear() {
+    for (const pl of players) {
+      if (!pl.rig.visible) continue;
+      const st = bonesOf(pl);
+      let low = 0;
+      for (const [bone, pts] of st.feet) {
+        bone.updateWorldMatrix(true, false);
+        bone.matrixWorld.decompose(p, q, s);
+        for (const v of pts) low = Math.min(low, o.copy(v).applyQuaternion(q).y + p.y);
+      }
+      if (low > -5e-4) continue;
+      st.was.copy(st.body.position); st.up = true;
+      st.body.getWorldPosition(p); p.y -= low;
+      st.body.position.copy(st.body.parent.worldToLocal(p));
+      pl.rig.updateMatrixWorld(true);
+    }
+  }
+  return { restore, clear };
 }
