@@ -49,6 +49,10 @@ published from: Sweden.
 https://creativecommons.org/publicdomain/zero/1.0/
 ```
 
+The spectators in `crowd.png` are renders of this same body, and
+`kit_folds.webp` is a cloth simulation over its kit; both were made for
+soccerviewer by the scripts in `scripts/blender/`.
+
 The football boot model in `player.glb` is original work for soccerviewer.
 The modifications made for soccerviewer (fitting the MakeHuman body to the
 GameplayFootball skeleton, the kit shells, the baked ambient occlusion and

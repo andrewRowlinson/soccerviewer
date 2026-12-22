@@ -73,5 +73,5 @@ export function createScene({ dpr, pitch }) {
   scene.add(ground);
   scene.add(buildGoals(HALF_L, netTexture()));
 
-  return { scene, camera, renderer, governor, controls, sky, sun };
+  return { scene, camera, renderer, governor, controls, sky, sun, ground, sunDir: SUN_DIR };
 }

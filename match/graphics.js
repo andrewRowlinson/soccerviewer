@@ -242,7 +242,13 @@ export function makeEnvironment(renderer, skyMesh) {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
   envScene.add(skyMesh.clone());
+  // seen from the players the ground is sunlit turf, far brighter than the
+  // dome's own lower half: without its bounce, thighs, chins and the
+  // undersides of arms go nearly black
+  const ground = skyMesh.material.uniforms.uGround.value, own = ground.clone();
+  ground.setRGB(0.30, 0.34, 0.17);
   const rt = pmrem.fromScene(envScene, 0.02, 1, 5000);
+  ground.copy(own);
   pmrem.dispose();
   return rt.texture;
 }
@@ -265,7 +271,7 @@ const GROUND_FRAG = /* glsl */`
     float parity = mod(band, 2.0) * 2.0 - 1.0;
     vec3 V = normalize(cameraPosition - vWorldPos3);
     float lean = parity * clamp(V.z * 1.6, -1.0, 1.0);
-    float stripe = 1.0 + inPitch * (0.045 * parity + 0.075 * lean);
+    float stripe = 1.0 + inPitch * (0.055 * parity + 0.095 * lean);
     vec3 grass = uTint * stripe * (1.0 + (mottle - 0.5) * 0.22 + (mottle2 - 0.5) * 0.10);
     grass = mix(grass * vec3(1.06, 1.0, 0.82), grass, inPitch);
     // worn turf: goalmouths and the centre
@@ -273,6 +279,19 @@ const GROUND_FRAG = /* glsl */`
                + 0.35 * exp(-dot(P, P) * 0.012);
     grass = mix(grass, grass * vec3(1.18, 1.02, 0.70), clamp(wear, 0.0, 1.0) * (0.35 + 0.4 * mottle2));
     diffuseColor.rgb *= grass;
+    // paving round the outside of the stands, when there are stands
+    // (stadium.js sets uPaved: half length, half width, corner radius, the
+    // outer wall's offset)
+    if (uPaved.w > 0.0) {
+      float d = sdBox(P, uPaved.xy - uPaved.z) - uPaved.z - uPaved.w;
+      float paved = smoothstep(-1.0, 0.0, d) * (1.0 - smoothstep(17.6, 18.0, d));
+      vec2 g = abs(fract(P / 3.0) - 0.5), gw = fwidth(P / 3.0);
+      float joint = max(smoothstep(0.49 - gw.x, 0.49, g.x), smoothstep(0.49 - gw.y, 0.49, g.y))
+                  * clamp(1.0 - max(gw.x, gw.y) * 6.0, 0.0, 1.0);
+      // the wall grounds itself with a soft shadow at its foot
+      vec3 slab = vec3(0.30, 0.295, 0.28) * (0.9 + 0.3 * mottle2) * (1.0 - 0.3 * joint) * (1.0 - 0.45 * exp(-max(d, 0.0) * 0.6));
+      diffuseColor.rgb = mix(diffuseColor.rgb, slab, paved);
+    }
     // markings
     float lw = 0.12;
     vec2 Q = vec2(uHalfL - ax, P.y);   // from the nearer goal line inward
@@ -289,7 +308,7 @@ const GROUND_FRAG = /* glsl */`
     float fw = fwidth(sd) * 0.8 + 1e-4;
     float line = 1.0 - smoothstep(lw * 0.5 - fw, lw * 0.5 + fw, sd);
     float lum = dot(sampledDiffuseColor.rgb, vec3(0.33));
-    diffuseColor.rgb = mix(diffuseColor.rgb, uLine * (0.72 + 0.6 * lum), line * 0.94);
+    diffuseColor.rgb = mix(diffuseColor.rgb, uLine * (0.88 + 0.6 * lum), line * 0.96);
   }
 `;
 export function makeGround({ halfL, halfW, grass, noise, size = 4000 }) {
@@ -307,7 +326,8 @@ export function makeGround({ halfL, halfW, grass, noise, size = 4000 }) {
     uHalfL: { value: halfL }, uHalfW: { value: halfW },
     uStripeW: { value: 2 * halfL / 18 },
     uNoise: { value: noise },
-    uTint: { value: new THREE.Color(1.0, 1.0, 1.0) },
+    uPaved: { value: new THREE.Vector4(0, 0, 0, 0) },   // (w defaults to 1)
+    uTint: { value: new THREE.Color(1.28, 1.16, 1.0) },
     uLine: { value: new THREE.Color(0.95, 0.95, 0.93) },
   };
   mat.onBeforeCompile = shader => {
@@ -319,12 +339,19 @@ export function makeGround({ halfL, halfW, grass, noise, size = 4000 }) {
 uniform float uHalfL, uHalfW, uStripeW;
 uniform sampler2D uNoise;
 uniform vec3 uTint, uLine;
+uniform vec4 uPaved;
 varying vec3 vWorldPos3;
 float sdBox(vec2 p, vec2 b) {
   vec2 q = abs(p) - b;
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
 }
 ` + shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n' + GROUND_FRAG);
+    // the haze's pale blue is right across the pitch, but at the skyline it
+    // drew a white seam under the trees: far ground fades to their colour
+    shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>', `
+  float haze = 1.0 - exp(-fogDensity * fogDensity * vFogDepth * vFogDepth);
+  vec3 hazeCol = mix(fogColor, vec3(0.47, 0.54, 0.52), smoothstep(150.0, 900.0, vFogDepth));
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, hazeCol, haze);`);
   };
   mat.customProgramCacheKey = () => 'sv-ground';
   const mesh = new THREE.Mesh(geo, mat);
