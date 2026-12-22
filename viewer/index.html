@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>soccerviewer — clip viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #202428; color: #ddd; font: 13px/1.4 system-ui, sans-serif; }
+  canvas { display: block; }
+  #bar { position: fixed; top: 0; left: 0; right: 0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+         padding: 8px 10px; background: rgba(14, 18, 24, 0.82); backdrop-filter: blur(6px); }
+  #bar a { color: #58a6ff; text-decoration: none; }
+  select, button, input[type=range] { font: inherit; }
+  select { max-width: 46vw; background: #1c222b; color: #ddd; border: 1px solid #2c3440; border-radius: 6px; padding: 3px 6px; }
+  button { background: #1c222b; color: #ddd; border: 1px solid #2c3440; border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+  button:hover { background: #26303c; }
+  label { display: inline-flex; gap: 6px; align-items: center; color: #8ab; }
+  #hud { position: fixed; left: 10px; bottom: 10px; max-width: 70vw; color: #cdd6e0; text-shadow: 0 1px 2px #000; }
+  #hud b { color: #fff; }
+  #hud .k { color: #8ab; }
+  #err { position: fixed; top: 48px; left: 10px; color: #ff8a80; }
+</style>
+  <script type="module" crossorigin src="../assets/viewer-8au6Pm7r.js"></script>
+  <link rel="modulepreload" crossorigin href="../assets/modulepreload-polyfill-B5Qt9EMX.js">
+  <link rel="modulepreload" crossorigin href="../assets/pose-store-_9HdH7aW.js">
+  <link rel="modulepreload" crossorigin href="../assets/pose-CAxeJPoQ.js">
+  <link rel="modulepreload" crossorigin href="../assets/markers-B5BdYjwf.js">
+  <link rel="modulepreload" crossorigin href="../assets/player-BehuqKz1.js">
+</head>
+<body>
+<div id="bar">
+  <a href="../">soccerviewer</a>
+  <select id="clips" title="clip"></select>
+  <button id="replay" title="play the clip again from the start (one-shots stop at their last frame)">⟲ replay</button>
+  <label>speed <input id="speed" type="range" min="0.1" max="1.5" step="0.1" value="0.5"> <span id="speedv">0.5×</span></label>
+  <label><input id="freeze" type="checkbox"> freeze at <input id="frac" type="range" min="0" max="1" step="0.01" value="0.5" style="width:120px"> <span id="fracv">0.50</span></label>
+  <label><input id="gk" type="checkbox"> keeper</label>
+</div>
+<div id="hud"></div>
+<div id="err"></div>
+</body>
+</html>

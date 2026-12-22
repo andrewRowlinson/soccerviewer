@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Content-Security-Policy as a meta tag, since GitHub Pages can't send
+     headers. 'wasm-unsafe-eval', blob: and 'unsafe-inline' are all required:
+     without them DuckDB won't load and the page stays blank. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self' blob:; img-src 'self' data: blob:; media-src blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>soccerviewer</title>
+<style>
+  body { margin: 0; background: #14181f; color: #eee; font: 14px/1.4 system-ui; overflow: hidden; }
+  #hud { position: fixed; top: 10px; left: 12px; text-shadow: 0 1px 4px #000; z-index: 1; }
+  /* a soft scrim behind the HUD keeps it readable against bright sky */
+  #hud::before { content: ''; position: fixed; left: 0; right: 0; top: 0; height: 120px;
+                 z-index: -1; pointer-events: none;
+                 background: linear-gradient(rgba(8,12,18,.55), rgba(8,12,18,0)); }
+  #clock { font-size: 22px; font-weight: 700; }
+  #status { color: #8ab; }
+  #bar { position: fixed; bottom: 0; left: 0; right: 0; display: flex; flex-wrap: wrap; gap: 6px 10px;
+         align-items: center; padding: 10px 14px; background: #0009; }
+  #scrub { flex: 1; min-width: 120px; }
+  .step { padding: 4px 8px; color: #8ab; user-select: none; touch-action: none; }
+  #bar label { color: #8ab; white-space: nowrap; cursor: pointer; user-select: none; }
+  button, select { font: inherit; background: #2e3540; color: #eee;
+                   border: 1px solid #4a5260; border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+  #jump { max-width: 13em; }
+  #who { max-width: 11em; }
+  /* what a player can see (gaze.js): the eye button and the chip naming the picked player */
+  #views button#eyeBtn { filter: grayscale(1); }
+  #views button#eyeBtn.on { filter: none; outline: 2px solid #4fc3f7; }
+  #eyeChip { position: fixed; top: 48px; left: 50%; transform: translateX(-50%);
+             background: #000a; border-left: 3px solid #4fc3f7; padding: 3px 12px;
+             border-radius: 4px; font-size: 13px; opacity: 0; transition: opacity .25s;
+             pointer-events: none; white-space: nowrap; }
+  #eyeChip.on { opacity: 1; }
+  #eyeChip.guess { border-left-color: #9ab; color: #cdd; }
+  #eyeChip svg { vertical-align: -2px; margin-left: 1px; }   /* the way their team attacks, turned to the screen */
+  body.eye #tip { display: none !important; }
+  #views { position: fixed; top: 10px; right: 12px; display: flex;
+           flex-direction: column; gap: 6px; }
+  #views button { width: 36px; padding: 4px 0; text-align: center; }
+  #views button[data-view="heli"] { filter: grayscale(1); }
+  /* in the top left there is the score and the background is the kit colour. */
+  .tm { position: relative; display: inline-block; padding: 1px 8px;
+        border-radius: 3px; font-weight: 800; letter-spacing: .4px;
+        vertical-align: 1px; text-shadow: none; cursor: pointer;
+        box-shadow: 0 0 0 1px var(--ring, transparent); }
+  .tm input { position: absolute; inset: 0; opacity: 0; width: 100%;
+              height: 100%; padding: 0; border: 0; cursor: pointer; }
+  #teams .sc { font-weight: 800; padding: 0 6px; }
+  .swatch { width: 16px; height: 16px; padding: 0; border: 1px solid #4a5260;
+            border-radius: 4px; background: none; cursor: pointer; vertical-align: -3px; }
+  /* player name chip: whoever is in possession */
+  #chip { position: fixed; bottom: 54px; left: 50%; transform: translateX(-50%);
+          background: #000a; border-left: 3px solid #fff; padding: 4px 14px;
+          border-radius: 4px; font-weight: 600; opacity: 0;
+          transition: opacity .25s; pointer-events: none; }
+  #chip.on { opacity: 1; }
+  #tip { position: fixed; background: #000c; padding: 3px 9px; border-radius: 4px;
+         font-size: 13px; pointer-events: none; display: none; z-index: 5; }
+  #help { position: fixed; inset: 0; background: #0009; display: none;
+          place-items: center; z-index: 10; }
+  #help.on { display: grid; }
+  #helpBox { background: #1b212b; border: 1px solid #39424f; border-radius: 12px;
+             padding: 20px 26px; max-width: 30em; line-height: 1.75; }
+  #helpBox h2 { margin: 0 0 8px; font-size: 16px; }
+  #helpBox kbd { background: #2e3540; border: 1px solid #4a5260; border-radius: 4px;
+                 padding: 0 6px; font: 12px/1.6 system-ui; }
+  #helpBox .k { color: #8ab; }
+  /* recording a clip (record.js) */
+  #recBox { display: flex; flex-direction: column; }
+  #recBox[hidden], #recOpts[hidden], #recDone [hidden] { display: none; }
+  #views #rec { display: grid; place-items: center; height: 30px; padding: 0; border-radius: 6px 6px 0 0; }
+  #views #recMore { height: 18px; padding: 0; border-radius: 0 0 6px 6px; border-top: 0; font-size: 11px; line-height: 1; }
+  #recLabel { display: none; height: 18px; font-size: 12px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+  #recBox.busy #recMore { display: none; }      /* the time takes its place: nothing moves */
+  #recBox.busy #recLabel { display: block; }
+  #recBox.busy #rec { border-radius: 6px; }
+  #rec i { width: 14px; height: 14px; border-radius: 50%; background: #ff4d4f; }
+  #rec.on { background: #7d1f24; border-color: #ff4d4f; }
+  #rec.on i { border-radius: 2px; background: #fff; }
+  #rec:disabled { opacity: .55; cursor: default; }
+  body.rec :is(#hud, #chip, #eyeChip, #cut) { visibility: hidden; }   /* the overlay says it, as the video will */
+  canvas.shaped, #recOverlay { position: fixed; left: var(--rec-x); top: var(--rec-y); }
+  canvas.shaped { outline: 2px solid #ff4d4f; }
+  #recOverlay { width: var(--rec-w); height: var(--rec-h); pointer-events: none; }
+  #recOpts { position: fixed; right: 56px; z-index: 6; box-sizing: border-box; width: 23em; max-width: calc(100vw - 68px);
+             display: flex; flex-direction: column; gap: 10px; padding: 14px 16px;
+             background: #1b212b; border: 1px solid #39424f; border-radius: 12px; }
+  #recOpts fieldset { border: 0; margin: 0; padding: 0; display: flex; gap: 6px; }
+  #recOpts fieldset label { flex: 1; text-align: center; padding: 6px 2px; border: 1px solid #4a5260; border-radius: 6px; cursor: pointer; }
+  #recOpts fieldset label:has(:checked) { border-color: #4fc3f7; background: #24384a; }
+  #recOpts fieldset label:has(:focus-visible) { outline: 2px solid #4fc3f7; }
+  #recOpts fieldset input { position: absolute; opacity: 0; pointer-events: none; }
+  #recOpts fieldset small { display: block; color: #8ab; white-space: nowrap; }
+  #recOpts input[type=text], #recOpts select { width: 100%; box-sizing: border-box; font: inherit; color: #eee;
+             background: #2e3540; border: 1px solid #4a5260; border-radius: 6px; padding: 5px 8px; }
+  #recDone { background: #1b212b; color: #eee; border: 1px solid #39424f; border-radius: 12px; padding: 16px; max-width: min(92vw, 860px); }
+  #recDone::backdrop { background: #000a; }
+  #recDone video { display: block; max-width: 100%; max-height: 66vh; margin: 0 auto; border-radius: 6px; background: #000; }
+  #recDone div { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+  #recNote { color: #8ab; flex: 1; min-width: 12em; }
+  #recSave { text-decoration: none; background: #1f7ab8; color: #fff; border: 1px solid #4fc3f7; border-radius: 6px; padding: 4px 16px; font-weight: 600; }
+</style>
+  <script type="module" crossorigin src="../assets/match-B76xSJBJ.js"></script>
+  <link rel="modulepreload" crossorigin href="../assets/modulepreload-polyfill-B5Qt9EMX.js">
+  <link rel="modulepreload" crossorigin href="../assets/pose-store-_9HdH7aW.js">
+  <link rel="modulepreload" crossorigin href="../assets/pose-CAxeJPoQ.js">
+  <link rel="modulepreload" crossorigin href="../assets/markers-B5BdYjwf.js">
+  <link rel="modulepreload" crossorigin href="../assets/player-BehuqKz1.js">
+  <link rel="modulepreload" crossorigin href="../assets/convert-dZB88C7z.js">
+</head>
+<body>
+<div id="hud"><span id="teams">booting DuckDB…</span><br>
+  <span id="clock"></span> <span id="status"></span></div>
+<div id="chip"></div>
+<div id="eyeChip"></div>
+<div id="tip"></div>
+<div id="help"><div id="helpBox">
+  <h2>How to drive this thing</h2>
+  <div><kbd>space</kbd> <span class="k">play / pause</span> ·
+       <kbd>drag</kbd> <span class="k">orbit</span> ·
+       <kbd>scroll</kbd> <span class="k">zoom</span> ·
+       <kbd>right-drag</kbd> <span class="k">pan</span></div>
+  <div><kbd>W A S D</kbd> <span class="k">glide across the pitch · <kbd>Shift</kbd> faster</span></div>
+  <div><kbd>←</kbd> <kbd>→</kbd> or <b>‹ ›</b> <span class="k">tap: back / on one frame · hold: rewind / run at the play speed</span></div>
+  <div><span style="filter:grayscale(1)">🚁</span> <span class="k">overhead plan that scrolls to follow the play, leading the way the broadcast looked — click again to swap ends; zoom freely, pan to let go</span> ·
+       <b>tv</b> <span class="k">broadcast angle</span></div>
+  <div><b>moments</b> <span class="k">jump to goals, shots &amp; set pieces</span></div>
+  <div><b>raw</b> <span class="k">the feed as recorded, nothing smoothed or moved — kicks may miss, feet may sink; tick <b>pose</b> for its exact joints</span></div>
+  <div><b>names</b> <span class="k">label every player; hovering a player names them too</span></div>
+  <div><b>markers</b> <span class="k">the icons above the players, explained below</span></div>
+  <div><span style="color:#ff4d4f">●</span> or <kbd>R</kbd> <span class="k">make a video of what you see, moving about as you like; press ■ to stop, then save it. <b>▾</b> has the shape, a caption, and whole goals in one click</span></div>
+  <div><b>stadium</b> <span class="k">the stands around the pitch — scenery, not data</span></div>
+  <div id="helpGaze" style="display:none"><b>player…</b> <span class="k">with body pose: pick a player there or click one on the pitch, and the pitch shades by what they can see — clear within 30° of the head's line, its pitch held within 15° of level (detail), a lighter shade to the edge of vision at 90°, dark out of view — while the others carry how long since this player last had them in view (within 90° of the head's line): <b>● now</b> in clear sight · <b>◐ now</b> at the edge of vision · a bare time out of view · <b>—</b> not in view in the last 30 s · <b>?</b> no head data; the colour ages with the number. The chip at the top names them and its arrow points the way their team attacks (up the 🚁 plan, which turns for them; through their eyes, down means behind). <kbd>Esc</kbd>, a second click on the player or the menu's top entry lets go</span><br>
+       <span style="filter:grayscale(1)">🧍</span> <span class="k">through their eyes: sharp over the middle, a little soft toward the edge, in colour to the limit of the field, black beyond · <kbd>Esc</kbd>, 🚁 or <b>tv</b> to leave</span></div>
+  <div id="helpIcons"><span style="color:#00F5D4">▼</span> <span class="k">camera saw them</span> ·
+       <span style="color:#FF7043">×</span> <span class="k">extrapolated guess</span></div>
+  <div><span class="k">colour swatches by the team names recolour the kits</span></div>
+  <div class="k" style="margin-top:8px">Data stays on this device — nothing you load leaves your browser.</div>
+</div></div>
+<div id="cut" style="position:fixed; top:14px; left:50%; transform:translateX(-50%);
+  background:#000a; padding:4px 14px; border-radius:6px; font-weight:700;
+  opacity:0; transition:opacity .2s; pointer-events:none">⏩ stoppage skipped</div>
+<div id="bar">
+  <button id="back" class="step" tabindex="-1" title="back a frame — hold to rewind">‹</button>
+  <button id="play">▶</button>
+  <button id="fwd" class="step" tabindex="-1" title="on a frame — hold to run">›</button>
+  <select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>
+  <select id="jump" hidden><option value="">moments…</option></select>
+  <select id="who" hidden title="pick a player (body pose): their field of view shades the pitch, and the others carry how long since this player last had them in view"><option value="">player…</option></select>
+  <input id="scrub" type="range" min="0" value="0" step="1">
+  <label id="rawlbl" title="the feed as recorded — nothing smoothed, moved or set on the turf">
+    <input id="raw" type="checkbox"> raw</label>
+  <label id="nameslbl" title="name labels above every player">
+    <input id="names" type="checkbox"> names</label>
+  <label id="camlbl" title="dim what the broadcast camera could not see — those players are extrapolated guesses">
+    <input id="cam" type="checkbox"> camera</label>
+  <label id="poselbl" style="display:none" title="spheres at the joints the pose file gives — hands, feet, pelvis, head… — the ones driving the bones">
+    <input id="pose" type="checkbox"> pose</label>
+  <label id="markerslbl" title="the icons above the players — what the data gives for each">
+    <input id="markers" type="checkbox" checked> markers</label>
+  <label id="stadiumlbl" title="the stands, boards and corner flags — scenery, not data">
+    <input id="stadium" type="checkbox" checked> stadium</label>
+</div>
+<div id="recOpts" hidden>
+  <fieldset aria-label="shape of the video">
+    <label><input type="radio" name="recShape" value="wide" checked>wide<small>16:9</small></label>
+    <label><input type="radio" name="recShape" value="square">square<small>1:1</small></label>
+    <label><input type="radio" name="recShape" value="tall">tall<small>9:16</small></label>
+  </fieldset>
+  <fieldset aria-label="quality, with the file size for 10 seconds of video">
+    <label title="softer grass, a smaller file for messages"><input type="radio" name="recQuality" value="low">low<small></small></label>
+    <label><input type="radio" name="recQuality" value="standard" checked>standard<small></small></label>
+    <label title="the sharpest grass"><input type="radio" name="recQuality" value="best">best<small></small></label>
+  </fieldset>
+  <label><input id="recHud" type="checkbox" checked> score, clock and player names</label>
+  <input id="recCaption" type="text" maxlength="80" placeholder="caption (optional)" aria-label="caption">
+  <label id="recMomentRow">record a whole moment
+    <select id="recMoment"><option value="">choose one to start…</option></select></label>
+</div>
+<dialog id="recDone" aria-label="your clip">
+  <video id="recVideo" controls loop muted playsinline></video>
+  <div><span id="recNote"></span>
+    <button id="recClose">close</button>
+    <button id="recShare" hidden>share…</button>
+    <a id="recSave">save video</a></div>
+</dialog>
+<div id="views">
+  <button id="homeBtn" title="all matches — back to the landing page">⌂</button>
+  <button data-view="heli" title="helicopter view, follows the ball — click again to swap ends">🚁</button>
+  <button data-view="tv" title="broadcast angle">tv</button>
+  <button id="eyeBtn" hidden title="through the eyes of the picked player (body pose) — Esc, 🚁 or tv to leave">🧍</button>
+  <span id="recBox" hidden>
+    <button id="rec"><i></i></button>
+    <button id="recMore" title="recording options" aria-label="recording options" aria-expanded="false" aria-controls="recOpts">▾</button>
+    <span id="recLabel"></span>
+  </span>
+  <button id="helpBtn" title="controls & what things mean">?</button>
+</div>
+</body>
+</html>
