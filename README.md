@@ -58,6 +58,7 @@ The script builds the committed HEAD, commits the result to `gh-pages` and pushe
 | **player…** and 🧍 | with body pose: what a player can see, from above and through their eyes (see below) |
 | **markers** | the icons above the players on or off (`?markers=0` starts without them); what they mean is below |
 | **stadium** | the stands, boards and corner flags on or off |
+| **●** or `R` | make a video of what you see (see below) |
 | **raw**, **camera**, **pose** | see below |
 
 ## What you are looking at
@@ -81,6 +82,16 @@ Some edits remain even in raw mode:
 - With body-pose data, the body is our model, not the player's own: it takes the hips' place and the direction of every limb from the feed, and keeps its own limb lengths.
 - Without body-pose data, poses, animations and the direction players face derive from x/y positions. The walk, the run, the sprint, the sidestep, the backpedal and the standing turns (with and without the ball) are real ones all the same: averaged from tens to thousands of strides and turns in SkillCorner's open body-pose data (`scripts/mine_clips.mjs`), and retargeted onto the player at load; the rest of the animations are game clips.
 - Positions are interpolated between frames for smooth playback.
+
+## Recording a clip
+
+Press the red **●** beside the views, watch, and press it again (it is a **■** meanwhile, with the time under it): the clip plays back and **save video** keeps it as an MP4, ready to post. It records whatever view is on (tv, 🚁, a player's eyes, your own angle), and you can move the camera, change views, jump or pause while it runs. The red frame shows what will be in the video.
+
+The **▾** under it has the options: wide (1920 × 1080), square (1080 × 1080) or tall (1080 × 1920); low, standard or best quality, which mostly decides how sharp the grass is and how big the file; the score, clock and names on or off; a caption; and **record a whole moment**, which goes to a goal, shot or set piece, films it from the run-up to a few seconds after, and stops by itself. For the cleanest picture switch the **markers** off first. In a square or tall video **tv** follows the ball, since the broadcast's full width would leave the players tiny.
+
+It is not a screen capture. The match moves on exactly one video frame (1/30 s) for each picture drawn, once its data is loaded, so a slow computer takes longer but the video is just as smooth. Keep the tab in view: a hidden one pauses the recording. Clips stop at three minutes and have no sound.
+
+The browser's own H.264 encoder does the work (WebCodecs), on your device; nothing is uploaded. Where a browser has none, the button does not appear.
 
 ## Through a player's eyes
 
@@ -153,6 +164,7 @@ The SkillCorner converter is `match/skillcorner-parser.sql` (the tracking, the r
 | `match/camera.js` | how the viewing camera moves: W A S D, 🚁, tv, the glide after a moments jump |
 | `match/pose.js`, `match/pose-store.js`, `match/pose-worker.js` | body pose from the data: the driver that lays the joints over the bodies, the cache, the converter |
 | `match/gaze.js` | what a player can see, with body pose: the head frame and the visual field, the shade on the turf and the sighting counters, the view through their eyes |
+| `match/record.js`, `match/mp4.js`, `match/time.js` | the record button: the options, the encoder and the finished clip; the MP4 file writer; the clock the fades run on, which a recording steps frame by frame |
 | `match/mined.js`, `scripts/mine_clips.mjs` | the clips mined from the body-pose data: the miner that averages them into `match/assets/mined_clips.json`, and the loader that retargets them onto the skeleton |
 | `viewer/index.html` | the clip viewer: one player on the centre spot playing any clip the match page can play |
 | `match/assets/` | the model files: the body, the clips, the ball, and the mined clips; the kit's cloth folds |

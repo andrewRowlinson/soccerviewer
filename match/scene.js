@@ -2,7 +2,8 @@
 // its resolution governor, the orbit controls, and the open air around the
 // pitch (sun, sky dome, haze, one shadow map, the grass to the horizon,
 // the goals). createScene({dpr, pitch}) builds it once; the pitch's size
-// comes from pitch.js so the lines sit where the data says.
+// comes from pitch.js so the lines sit where the data says. The picture
+// fills the window, or takes a video's size while a clip is recorded.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { noiseTexture, grassTextures, netTexture, makeSky, makeEnvironment, makeGround,
@@ -34,9 +35,35 @@ export function createScene({ dpr, pitch }) {
   controls.maxPolarAngle = Math.PI / 2 - 0.04;   // never orbit below the pitch
   controls.minDistance = 2;
   controls.maxDistance = 260;
+  // The picture on the page: its size there in CSS pixels, and the shape
+  // { w, h } it is held to while a clip is recorded (record.js), drawn at
+  // exactly those pixels and shown as large as fits clear of the bar and the
+  // view buttons.
+  const picture = { width: 2, height: 2, shape: null,
+    setShape(shape) {
+      this.shape = shape;
+      renderer.setPixelRatio(shape ? 1 : governor.dpr);
+      dispatchEvent(new Event('resize'));   // fit, and whatever else measures the window
+    } };
   function fit() {
+    const { shape } = picture, el = renderer.domElement;
     const w = Math.max(innerWidth, 2), h = Math.max(innerHeight, 2);
-    renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
+    if (shape) {
+      const top = 8, side = w > 700 ? 56 : 8;
+      const roomW = Math.max(w - 2 * side, 2), roomH = Math.max(h - top - 8 - (document.getElementById('bar')?.offsetHeight ?? 0), 2);
+      const s = Math.min(roomW / shape.w, roomH / shape.h);
+      picture.width = shape.w * s; picture.height = shape.h * s;
+      renderer.setSize(shape.w, shape.h, false);
+      const css = document.documentElement.style;
+      css.setProperty('--rec-w', picture.width + 'px'); css.setProperty('--rec-h', picture.height + 'px');
+      css.setProperty('--rec-x', (w - picture.width) / 2 + 'px'); css.setProperty('--rec-y', top + (roomH - picture.height) / 2 + 'px');
+      el.style.width = picture.width + 'px'; el.style.height = picture.height + 'px';
+    } else {
+      picture.width = w; picture.height = h;
+      renderer.setSize(w, h);
+    }
+    el.classList.toggle('shaped', !!shape);
+    camera.aspect = picture.width / picture.height; camera.updateProjectionMatrix();
   }
   fit(); addEventListener('resize', fit);
 
@@ -73,5 +100,5 @@ export function createScene({ dpr, pitch }) {
   scene.add(ground);
   scene.add(buildGoals(HALF_L, netTexture()));
 
-  return { scene, camera, renderer, governor, controls, sky, sun, ground, sunDir: SUN_DIR };
+  return { scene, camera, renderer, governor, picture, controls, sky, sun, ground, sunDir: SUN_DIR };
 }

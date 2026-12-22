@@ -22,7 +22,7 @@ import { ACTION_CLIPS, CONTACT_POINT } from './clips.js';
 // allThrows / allActions: the schedule's throw-ins and actions, seq-sorted;
 // ctx is the render loop's per-frame context (dt, frame, f0, i0, i1, k,
 // win, at, RAW, poseNow, sought, cutNow).
-export function createBall({ ballGlb, scene, camera, players, effects, toWorld, NSLOTS,
+export function createBall({ ballGlb, scene, camera, picture, players, effects, toWorld, NSLOTS,
                              allThrows, allHolds = [], allActions, goalGlues, THROW_CARRY, THROW_PRE, groundShade }) {
   const ball = ballGlb.scene;
   // a size 5 (22 cm, centre-pivot GLB) is a few pixels at pitch zoom, so the
@@ -79,7 +79,7 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
     // enlarged to reach them when they do not, never past maxScale nor the
     // cap for the camera's angle
     {
-      const focal = innerHeight / (2 * Math.tan(camera.fov * Math.PI / 360));
+      const focal = picture.height / (2 * Math.tan(camera.fov * Math.PI / 360));
       const dist = Math.max(1, camera.position.distanceTo(ball.position));
       const px = 0.22 * focal / dist;
       const above = THREE.MathUtils.smoothstep((camera.position.y - ball.position.y) / dist, LOW_SIN, HIGH_SIN);
