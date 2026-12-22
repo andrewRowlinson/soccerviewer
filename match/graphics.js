@@ -568,7 +568,24 @@ const KIT_FRAG = /* glsl */`
     // (the shorts' seam stripe and hem band are painted into the atlas)
     // socks: turnover at the top
     float sockBand = smoothstep(uSockTop - 0.070, uSockTop - 0.058, p.z) * isSock;
-    float trim = max(max(collar, cuff), sockBand);
+    // a striped strip (kits.js): the second colour over the first, so the
+    // number stays on top. In the bind pose x runs to the player's left
+    float ax = abs(p.x), fwX = fwidth(p.x) + 1e-4;
+    // the sleeve is its own piece of the atlas, below the hem; the cap of the
+    // shoulder it is sewn to belongs to the body, cut along a slanting seam
+    float cap = ax + 0.35 * (p.z - 1.42), fwCap = fwidth(cap) + 1e-4;
+    float sleeve = max(step(0.338, band), max(smoothstep(0.192 - fwCap, 0.192 + fwCap, cap), step(0.19, ax)) * step(1.33, p.z));
+    // the stripe under the arm narrows to nothing at the armpit
+    float flank = mix(0.154, 0.195, smoothstep(1.20, 1.34, p.z));
+    float torso = 1.0 - smoothstep(0.058 - fwX, 0.058 + fwX, ax) + smoothstep(flank - fwX, flank + fwX, ax);
+    // shirt and shorts pass through each other at the waist, which one colour
+    // hides: both are striped above one level line and plain below it
+    float fwZ = fwidth(p.z) + 1e-4;
+    torso *= step(band, ${BAND.shorts[1]}) * smoothstep(0.985 - fwZ, 0.985 + fwZ, p.z);
+    float second = mix(torso, step(p.x, 0.0), sleeve * isShirt) * uStripeOn;
+    second *= 1.0 - smoothstep(0.05, 0.25, distance(diffuseColor.rgb, uShirt));
+    diffuseColor.rgb = mix(diffuseColor.rgb, uStripe, clamp(second, 0.0, 1.0));
+    float trim = max(collar, max(cuff, sockBand) * (1.0 - uStripeOn));
     diffuseColor.rgb = mix(diffuseColor.rgb, uTrim, trim * uTrimOn);
   }
 `;
@@ -589,10 +606,27 @@ export function patchKitMaterial(mat, uniforms) {
     shader.vertexShader = 'attribute vec3 aBind; attribute vec2 aTrim;\nvarying vec3 vBind; varying vec2 vTrim; varying vec2 vKitUv;\n'
       + shader.vertexShader.replace('#include <uv_vertex>',
         '#include <uv_vertex>\n  vBind = aBind; vTrim = aTrim; vKitUv = uv;');
-    shader.fragmentShader = 'uniform vec3 uTrim; uniform float uSockTop, uTrimOn;\nvarying vec3 vBind; varying vec2 vTrim; varying vec2 vKitUv;\n'
+    shader.fragmentShader = 'uniform vec3 uTrim, uShirt, uStripe; uniform float uSockTop, uTrimOn, uStripeOn;\nvarying vec3 vBind; varying vec2 vTrim; varying vec2 vKitUv;\n'
       + shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n' + KIT_FRAG);
   };
   mat.customProgramCacheKey = () => 'sv-kit';
+}
+
+// The sleeve and the body of the shirt are separate pieces, and a bent arm
+// opens a chink between them at the armpit. The skin that lies under the
+// shirt there takes the shirt's colour, so the chink reads as cloth
+export function patchSkinMaterial(mat, uniforms) {
+  mat.onBeforeCompile = shader => {
+    softenTerminator(shader);
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = 'varying vec3 vSkinBind;\n' + shader.vertexShader.replace('#include <uv_vertex>',
+      '#include <uv_vertex>\n  vSkinBind = position;');
+    shader.fragmentShader = 'uniform vec3 uShirt, uStripe; uniform float uStripeOn;\nvarying vec3 vSkinBind;\n'
+      + shader.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+  if (abs(vSkinBind.x) > 0.10 && abs(vSkinBind.x) < 0.215 && vSkinBind.z > 1.29 && vSkinBind.z < 1.46)
+    diffuseColor.rgb = vSkinBind.x < 0.0 && uStripeOn > 0.5 ? uStripe : uShirt;`);
+  };
+  mat.customProgramCacheKey = () => 'sv-skin';
 }
 
 // ---------- the ball ----------

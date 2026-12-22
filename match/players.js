@@ -7,8 +7,8 @@
 // applyKits when the kits in use change.
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
-import { prepareBody, patchKitMaterial, softenTerminator } from './graphics.js';
-import { inkOn, numberInk, kitTexture } from './kits.js';
+import { prepareBody, patchKitMaterial, patchSkinMaterial } from './graphics.js';
+import { inkOn, numberInk, kitTexture, stripOf } from './kits.js';
 import foldsUrl from './assets/kit_folds.webp?url';
 import { ICON_TRACKED, ICON_POSITION, ICON_POSED, trackedTex, posedTex, guessTex,
          makeIcon, makeClipSprite, drawClipSprite, makeNameSprite } from './markers.js';
@@ -199,9 +199,10 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
       const shirt = pl.gk ? k.gk : k.shirt;
       // keepers wear their own strip, so only outfielders use the feed's
       // number colour
-      const tex = kitTexture(shirt, shirt, shirt,
-                             pl.gk ? '#e9edf0' : '#927265', pl.number,
-                             pl.gk ? null : numberInk(match, pl.teamId, shirt));
+      const strip = pl.gk ? null : stripOf(match, pl.teamId, shirt);   // a club's own, or null
+      const ink = strip ? strip.ink : pl.gk ? null : numberInk(match, pl.teamId, shirt);
+      const tex = kitTexture(strip?.shirt ?? shirt, strip?.shorts ?? shirt, strip?.sock ?? shirt,
+                             pl.gk ? '#e9edf0' : '#927265', pl.number, ink, strip?.shorts);
       for (const m of pl.kitMats) {
         // the body's kit material ships without a texture: the first map
         // changes the shader program
@@ -210,7 +211,10 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
       }
       // collar, cuffs and sock tops in the number colour (the shorts trims
       // are in the atlas)
-      pl.kitUniforms.uTrim.value.set(pl.gk ? inkOn(shirt) : numberInk(match, pl.teamId, shirt));
+      pl.kitUniforms.uTrim.value.set(strip?.collar ?? ink ?? inkOn(shirt));
+      pl.kitUniforms.uStripeOn.value = strip ? 1 : 0;
+      pl.kitUniforms.uShirt.value.set(strip?.shirt ?? shirt);
+      if (strip) pl.kitUniforms.uStripe.value.set(strip.stripe);
     }
   }
 
@@ -229,6 +233,7 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
     const kitUniforms = {
       uTrim: { value: new THREE.Color('#ffffff') }, uTrimOn: { value: 1 },
       uSockTop: { value: bodyMeasure.kit.sockTop },
+      uShirt: { value: new THREE.Color() }, uStripe: { value: new THREE.Color() }, uStripeOn: { value: 0 },
     };
     model.traverse(o => {
       if (!o.material) return;
@@ -246,8 +251,7 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
         patchKitMaterial(o.material, kitUniforms);
       } else if (name === 'skin') {
         o.material.roughness = 0.55;
-        o.material.onBeforeCompile = softenTerminator;
-        o.material.customProgramCacheKey = () => 'sv-skin';
+        patchSkinMaterial(o.material, kitUniforms);   // under the shirt it is the shirt's colour
       } else if (name === 'eye') {
         o.material.roughness = 0.08; o.material.metalness = 0;
         o.material.envMapIntensity = 1.4;      // the sky's catchlight
