@@ -88,7 +88,7 @@
   <div><b>moments</b> <span class="k">jump to goals, shots &amp; set pieces</span></div>
   <div><b>raw</b> <span class="k">tracked data verbatim — no ball leash, kicks may miss</span></div>
   <div><b>names</b> <span class="k">label every player; hovering a player names them too</span></div>
-  <div id="helpGaze" style="display:none"><b>player…</b> <span class="k">with body pose: pick a player there or click one on the pitch, and the pitch shades by their field of view — clear within 30° of the head's line (detail), lighter shade to the edge of vision, dark where they cannot see — while the others carry how long since this player last had them in clear sight: <b>● now</b> · <b>◐</b> at the edge of vision · <b>○</b> at the far edge · <b>—</b> not in the last 30 s · <b>?</b> no head data; the colour is how long they have been out of the edge of vision too. The chip at the top names them and its arrow points the way their team attacks (up the 🚁 plan, which turns for them; through their eyes, down means behind). <kbd>Esc</kbd>, a second click on the player or the menu's top entry lets go</span><br>
+  <div id="helpGaze" style="display:none"><b>player…</b> <span class="k">with body pose: pick a player there or click one on the pitch, and the pitch shades by what they can see — clear within 30° of the head's line, its pitch held within 15° of level (detail), a lighter shade to the edge of vision at 90°, dark out of view — while the others carry how long since this player last had them in view (within 90° of the head's line): <b>● now</b> in clear sight · <b>◐ now</b> at the edge of vision · a bare time out of view · <b>—</b> not in view in the last 30 s · <b>?</b> no head data; the colour ages with the number. The chip at the top names them and its arrow points the way their team attacks (up the 🚁 plan, which turns for them; through their eyes, down means behind). <kbd>Esc</kbd>, a second click on the player or the menu's top entry lets go</span><br>
        <span style="filter:grayscale(1)">🧍</span> <span class="k">through their eyes: sharp over the middle, a little soft toward the edge, in colour to the limit of the field, black beyond · <kbd>Esc</kbd>, 🚁 or <b>tv</b> to leave</span></div>
   <div id="helpIcons"><span style="color:#00F5D4">▼</span> <span class="k">camera saw them</span> ·
        <span style="color:#FF7043">×</span> <span class="k">extrapolated guess</span></div>
@@ -104,7 +104,7 @@
   <button id="fwd" class="step" tabindex="-1" title="on a frame — hold to run">›</button>
   <select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>
   <select id="jump" hidden><option value="">moments…</option></select>
-  <select id="who" hidden title="pick a player (body pose): their field of view shades the pitch, and the others carry how long since this player last had them in clear sight"><option value="">player…</option></select>
+  <select id="who" hidden title="pick a player (body pose): their field of view shades the pitch, and the others carry how long since this player last had them in view"><option value="">player…</option></select>
   <input id="scrub" type="range" min="0" value="0" step="1">
   <label id="rawlbl" title="tracked data verbatim — no ball leash / feet pinning">
     <input id="raw" type="checkbox"> raw</label>

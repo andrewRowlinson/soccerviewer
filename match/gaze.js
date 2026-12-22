@@ -4,11 +4,11 @@
 // he cannot see at all. Two pictures of it, once a player is picked in the
 // bar's menu (offered when the match has body pose):
 //
-// - From above (any camera): the field painted on the turf — clear in the
-//   cone he can resolve, shaded more the further out, dark where he cannot
-//   see; the broadcast footprint's shade stands down meanwhile — his gaze
+// - From above (any camera): his view painted on the turf — clear in the
+//   cone he can resolve, a light shade to the edge of vision, dark beyond
+//   it; the broadcast footprint's shade stands down meanwhile — his gaze
 //   line, and over every other player how long since this one last had him
-//   in clear sight, with a glyph for where he stands in the field right now.
+//   in view, with a glyph for where he stands in it right now.
 // - Through his eyes (the 🧍 button): the scene rendered all round the eye
 //   point into a cube map, then laid out as the visual field itself — 200°
 //   across, 60° up, 75° down, stereographic so a ball stays round — sharp
@@ -26,15 +26,39 @@
 //   SEEN 30°    within this of the axis a player can be fixated without a
 //               head turn, or lies in the parafovea of such a fixation:
 //               identity, number and detail are available. "Clear sight".
-//   PERI 60°    out to here shape, motion and, over a kit-sized patch,
-//               colour are perceived but no detail: letter acuity falls as
-//               1 + E/E2 with E2 ≈ 1° (Strasburger, Rentschler & Jüttner
-//               2011), so a number is gone by 10°; colour holds to ~50° for
-//               large stimuli, red–green fading first (Hansen, Pracejus &
-//               Gegenfurtner 2009).
+//               The axis this cone (and PERI) hangs on is the head's line
+//               with its pitch held within EYE_PITCH of level: the eyes
+//               glance up and down within the head as freely as sideways,
+//               so a player looking down at the ball at his feet still
+//               reads the pitch ahead of him, and the nose keypoint's pitch
+//               is the least trustworthy part of the head frame (it swings
+//               10–20° between neighbouring samples). A sighting counts
+//               once the cone has held a player FIX_F frames: a fixation,
+//               not a one-sample flicker of the head.
+//   PERI 90°    out to here a player is "in view": shape, motion and, over
+//               a kit-sized patch, colour are perceived but no detail
+//               (letter acuity falls as 1 + E/E2 with E2 ≈ 1°, Strasburger,
+//               Rentschler & Jüttner 2011, so a number is gone by 10°;
+//               colour holds to ~50° for large stimuli, Hansen, Pracejus &
+//               Gegenfurtner 2009). The retina's own band ends near 60°;
+//               the extra 30° is the head turn on the shoulders that this
+//               pose data does not register: over a match the keypoint head
+//               stays within 60° of the shoulder line 99.7% of the time,
+//               so the scans players make over a shoulder several times a
+//               minute are not in the data, and a player 60–90° off the
+//               measured line is one such turn away. The match's passes
+//               are the check (gaze-scan.js): with the passer's head in
+//               the data, the receiver had been within 60° in the five
+//               seconds before the kick for 61% of passes, within 90° for
+//               83%, and the rest are mostly back-passes to the keeper,
+//               which no visual band should be asked to cover.
 //   the field   ~100° to either side, 60° up (the brow), 75° down (the
-//               cheek), drawn as the oval through those limits; at its far
-//               edge only motion registers, beyond it nothing.
+//               cheek), the oval through those limits: the shape of the
+//               eye-view picture, black beyond it. It is not a zone of its
+//               own: beyond PERI a player is out of view, on the turf and
+//               in the counters alike (the strip between PERI and the
+//               field's edge, where only motion registers, was too thin to
+//               read once PERI reached 90°).
 //   occlusion   a nearer player on the line of sight hides the target: a
 //               clear sight is downgraded to the edge of vision.
 //   no pose     when the picked player's joints are missing for more than
@@ -42,22 +66,31 @@
 //               the footprint does with no camera solve), the eye view dims
 //               and greys, the counters carry a "?"; the body's facing
 //               stands in for the direction so the picture does not freeze.
-//   awareness   the counters colour by the time since the player was last
-//               at least in the edge of vision: one held in the peripheral
-//               band for 17 s is known about, not looked at, and reads white
+//   the counters the number is the time since the player was last in view:
+//               at least in the edge of vision, within PERI of the held
+//               axis, where a runner in a kit is plenty to pass to. The
+//               glyph says where they stand this moment (● clear sight,
+//               ◐ the edge of vision, a bare time out of view); the colour follows
+//               the number, white within 3 s, amber to 8 s, red beyond.
+//               The time since the last clear sight is kept too (last),
+//               for whatever wants to ask after detail.
 //   picking     the menu, or a click on a player (not through the eyes)
-//   history     the counters count tracked match time since the last clear
-//               sight. A seek or a cut throws them away and reads the last
+//   history     the counters count tracked match time since the last
+//               sighting. A seek or a cut throws them away and reads the last
 //               LOOK_S back from the data (the tracking table and the pose
 //               cache), stopping at a cut: what a player saw while the
-//               broadcast was away is not known.
+//               broadcast was away is not known. A held rewind runs the
+//               playhead back without a seek: the sightings now ahead of it
+//               are dropped and the history read back once it stops.
 import * as THREE from 'three';
 import { basis, JOINTS } from './pose.js';
 import { POSE_PER_TRACKING } from './pose-store.js';
 import { makeTextSprite, drawTextSprite } from './markers.js';
 
-export const SEEN_DEG = 30, PERI_DEG = 60, TEMP_DEG = 100, UP_DEG = 60, DOWN_DEG = 75;
+export const SEEN_DEG = 30, PERI_DEG = 90, TEMP_DEG = 100, UP_DEG = 60, DOWN_DEG = 75;
 const HOLD = 0.5;            // s, the last head direction is kept this long after the joints drop out
+const EYE_PITCH = 15;        // deg, how far the eyes glance up or down within the head: the cones' axis is held within this of level
+export const FIX_F = 1;      // timeline frames (0.1 s) a zone must hold a player before a sighting counts (the lookback reads pairs of samples)
 const LOOK_S = 30;           // s, how far back the sightings are read on a seek
 const TARGET_H = 1.2;        // m, where a player is looked at: his chest
 const OCCLUDE_R = 0.35;      // m, a player's half-width on a line of sight
@@ -115,16 +148,30 @@ export function headFrame(L, out = newFrame()) {
   return out;
 }
 
-// where a point lies in the field of a head frame: theta, degrees off the
-// gaze axis, and the zone: 3 clear sight, 2 the edge of vision, 1 the far
-// edge, 0 outside the field
+// the axis the acuity cones hang on: the head's line with its pitch held
+// within EYE_PITCH of level (see the model above). The brow and the cheek
+// that bound the field do not move with the eyes, so the field's limit keeps
+// the head's own line
+const EYE_PITCH_S = Math.sin(EYE_PITCH / DEG), EYE_PITCH_C = Math.cos(EYE_PITCH / DEG);
+export function seenAxis(fwd, out) {
+  if (Math.abs(fwd.y) <= EYE_PITCH_S) return out.copy(fwd);
+  const h = Math.hypot(fwd.x, fwd.z);
+  if (h < 1e-6) return out.copy(fwd);
+  return out.set(fwd.x * EYE_PITCH_C / h, Math.sign(fwd.y) * EYE_PITCH_S, fwd.z * EYE_PITCH_C / h);
+}
+// where a point lies in the view of a head frame: theta, degrees off the
+// head's line, and the zone: 2 clear sight, 1 the edge of vision (in view),
+// 0 out of view — beyond PERI of the held axis, or beyond the field's own
+// limit, which a target on the pitch meets only high above or below
+const tAx = new THREE.Vector3();
 export function zoneOf(fr, target) {
   tA.subVectors(target, fr.eye);
   const n = tA.length() || 1;
   const z = tA.dot(fr.fwd) / n, x = -tA.dot(fr.left) / n, y = tA.dot(fr.up) / n;
   const theta = Math.acos(THREE.MathUtils.clamp(z, -1, 1)) * DEG;
-  const lim = fieldLimit(Math.atan2(y, x));
-  return { theta, zone: theta > lim ? 0 : theta > PERI_DEG ? 1 : theta > SEEN_DEG ? 2 : 3 };
+  if (theta > fieldLimit(Math.atan2(y, x))) return { theta, zone: 0 };
+  const thetaC = Math.acos(THREE.MathUtils.clamp(tA.dot(seenAxis(fr.fwd, tAx)) / n, -1, 1)) * DEG;
+  return { theta, zone: thetaC > PERI_DEG ? 0 : thetaC > SEEN_DEG ? 1 : 2 };
 }
 // is the line of sight from eye to target blocked, in plan, by one of the
 // others ({x, z}) standing nearer? The target itself and the looker are in
@@ -145,11 +192,11 @@ export function occluded(eye, target, others) {
 
 // ---- the field on the turf -------------------------------------------------------------------
 // A plane over the pitch, shaded per pixel by where a player standing there
-// (his chest, TARGET_H up) would lie in the picked player's field: clear in
-// the SEEN cone, a little shade to PERI, more to the field's edge, the
-// footprint's dark beyond it; a thin white ring on the cone's edge. With the
-// gaze unknown the whole plane takes the dark, as the footprint does with no
-// camera solve.
+// (his chest, TARGET_H up) would lie in the picked player's view: clear in
+// the SEEN cone, a light shade to PERI (both on the held axis, uFwdC, as the
+// counters measure), the footprint's dark beyond it; a thin white ring on
+// the cone's edge. With the gaze unknown the whole plane takes the dark, as
+// the footprint does with no camera solve.
 const FIELD_VERT = /* glsl */`
   varying vec2 vXZ;
   void main() {
@@ -158,22 +205,16 @@ const FIELD_VERT = /* glsl */`
     gl_Position = projectionMatrix * viewMatrix * wp;
   }`;
 const FIELD_FRAG = /* glsl */`
-  uniform vec3 uEye, uFwd, uUp, uLeft;
-  uniform float uKnown, uDim, uTargetH, uSeen, uPeri, uTemp, uUpDeg, uDownDeg;
+  uniform vec3 uEye, uFwdC;
+  uniform float uKnown, uDim, uTargetH, uSeen, uPeri;
   varying vec2 vXZ;
-  float fieldLimit(float phi) {
-    float sn = sin(phi);
-    float c = cos(phi) / uTemp, s = sn / (sn >= 0.0 ? uUpDeg : uDownDeg);
-    return inversesqrt(c * c + s * s);
-  }
   float ss(float c, float t) { return smoothstep(c - 2.0, c + 2.0, t); }
   void main() {
     vec3 d = normalize(vec3(vXZ.x, uTargetH, vXZ.y) - uEye);
-    float th = degrees(acos(clamp(dot(d, uFwd), -1.0, 1.0)));
-    float lim = fieldLimit(atan(dot(d, uUp), -dot(d, uLeft)));
-    // clear 0 -> the edge of vision .12 -> the far edge .25 -> outside .45
-    float a = 0.12 * ss(uSeen, th) + 0.13 * ss(uPeri, th) + 0.20 * ss(lim, th);
-    float ring = (1.0 - smoothstep(0.0, 0.35, abs(th - uSeen))) * uKnown;
+    float thC = degrees(acos(clamp(dot(d, uFwdC), -1.0, 1.0)));
+    // clear 0 -> the edge of vision .12 -> out of view .45 (the footprint's dark)
+    float a = 0.12 * ss(uSeen, thC) + 0.33 * ss(uPeri, thC);
+    float ring = (1.0 - smoothstep(0.0, 0.35, abs(thC - uSeen))) * uKnown;
     gl_FragColor = vec4(vec3(ring), mix(mix(uDim, a, uKnown), 0.35, ring));
   }`;
 
@@ -192,14 +233,16 @@ const FIELD_FRAG = /* glsl */`
 // shape of the field alone says where their vision ends. Tone
 // mapping and the output colour space are the renderer's own chunks, since
 // the cube holds linear light. A faint ring marks the SEEN cone, the cone
-// the counters measure; a guessed direction (no pose) dims and greys the
-// whole picture.
+// the counters measure, about the held axis (uAxisC, in the cube's frame),
+// so it rides up the picture as the head tips down; a guessed direction (no
+// pose) dims and greys the whole picture.
 const EYE_VERT = /* glsl */`
   varying vec2 vNdc;
   void main() { vNdc = position.xy; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 const EYE_FRAG = /* glsl */`
   uniform samplerCube tCube;
   uniform vec2 uScale;
+  uniform vec3 uAxisC;
   uniform float uCy, uK, uKnown, uTexel, uSeen, uPeri, uTemp, uUp, uDown;
   uniform float uBlur, uBlurFrom, uGrey, uGreyFrom, uFade, uFadeFrom;   // the dials (URL parameters, see below)
   varying vec2 vNdc;
@@ -235,7 +278,8 @@ const EYE_FRAG = /* glsl */`
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
-    float ring = (1.0 - smoothstep(0.0, 0.6, abs(thDeg - uSeen))) * uKnown;
+    float thC = degrees(acos(clamp(dot(d, uAxisC), -1.0, 1.0)));
+    float ring = (1.0 - smoothstep(0.0, 0.6, abs(thC - uSeen))) * uKnown;
     gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(1.0), ring * 0.12);
   }`;
 
@@ -405,8 +449,22 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
   // a player held in the peripheral band is known about, if not looked at,
   // and the counters colour by this one
   const lastEdge = new Float64Array(NSLOTS).fill(-Infinity);
-  let lbGen = 0, lbPending = false, needLook = false;
-  function resetSight() { last.fill(-Infinity); lastEdge.fill(-Infinity); lbGen++; lbPending = false; needLook = true; }
+  // ...and the frame each slot entered clear sight, while it stays there: a
+  // sighting counts once the cone has held a player FIX_F frames
+  const fixAt = new Float64Array(NSLOTS).fill(NaN), fixAtE = new Float64Array(NSLOTS).fill(NaN);
+  let lbGen = 0, lbPending = false, needLook = false, prevFrame = -Infinity;
+  function resetSight() { last.fill(-Infinity); lastEdge.fill(-Infinity); fixAt.fill(NaN); fixAtE.fill(NaN); lbGen++; lbPending = false; needLook = true; }
+  // a held rewind runs the playhead back without a seek: the sightings now
+  // ahead of it are dropped (the rest still stand), a lookback in flight is
+  // let go (it was read for a later playhead), and the history is read back
+  // once the run stops rather than on every picture of it
+  function unsee(frame) {
+    for (let q = 1; q < NSLOTS; q++) {
+      if (last[q] > frame) last[q] = -Infinity;
+      if (lastEdge[q] > frame) lastEdge[q] = -Infinity;
+    }
+    fixAt.fill(NaN); fixAtE.fill(NaN); lbGen++; lbPending = false; needLook = true;
+  }
 
   // the history, read back from the tables on a seek: the tracked positions
   // of the last LOOK_S and the picked player's poses over them, walked
@@ -439,20 +497,26 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
       if (gen !== lbGen || s !== slot) return;
       const pid = pidOfSlot.get(s);
       const found = new Float64Array(NSLOTS).fill(-Infinity), foundEdge = new Float64Array(NSLOTS).fill(-Infinity);
+      // the zone at this sample and at the one after it: a sighting is a
+      // fixation, two samples running (FIX_F is one frame), and a sample
+      // with no head or no position breaks the run. Kept for clear sight
+      // (zone 2) and for in view at all (zone 1)
+      const in3 = new Uint8Array(NSLOTS), was3 = new Uint8Array(NSLOTS);
+      const in2 = new Uint8Array(NSLOTS), was2 = new Uint8Array(NSLOTS);
       const L = {};
       for (const k of ['nose', 'lEar', 'rEar', 'lEye', 'rEye', 'midHip']) L[k] = new THREE.Vector3();
       const frL = newFrame(), others = [], tgt = new THREE.Vector3();
       for (let i = nf - 1; i >= 0; i--) {
         const fid = fids[i];
-        if (fid < 0) continue;
+        if (fid < 0) { was3.fill(0); was2.fill(0); continue; }
         if (i < nf - 1 && fids[i + 1] >= 0 && fids[i + 1] - fid > 15) break;    // a cut: before it is another time
         const p = fid * POSE_PER_TRACKING;
         const j = pw.get(Math.round(p))?.get(pid) ?? pw.get(Math.floor(p))?.get(pid) ?? pw.get(Math.ceil(p))?.get(pid);
-        if (!j) continue;
+        if (!j) { was3.fill(0); was2.fill(0); continue; }
         for (const k in L) L[k].set(j[JI[k] * 3], j[JI[k] * 3 + 1], j[JI[k] * 3 + 2]);
-        if (!headFrame(L, frL)) continue;
+        if (!headFrame(L, frL)) { was3.fill(0); was2.fill(0); continue; }
         const o = (i * NSLOTS + s) * 2;
-        if (isNaN(pos[o])) continue;
+        if (isNaN(pos[o])) { was3.fill(0); was2.fill(0); continue; }
         // the eye over the tracked position, as the viewer stands the body
         const w = toWorld(pos[o], pos[o + 1]);
         if (!isNaN(L.midHip.x)) { frL.eye.x += w.x - L.midHip.x; frL.eye.z += w.z - L.midHip.z; }
@@ -463,13 +527,21 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
           const ww = toWorld(pos[oq], pos[oq + 1]);
           others.push({ x: ww.x, z: ww.z, slot: q });
         }
+        in3.fill(0); in2.fill(0);
         for (const ot of others) {
           if (ot.slot === s || (found[ot.slot] > -Infinity && foundEdge[ot.slot] > -Infinity)) continue;
           tgt.set(ot.x, TARGET_H, ot.z);
           const z = zoneOf(frL, tgt).zone;
-          if (z >= 2 && foundEdge[ot.slot] === -Infinity) foundEdge[ot.slot] = a + i;
-          if (z === 3 && found[ot.slot] === -Infinity && !occluded(frL.eye, ot, others)) found[ot.slot] = a + i;
+          if (z >= 1) {
+            in2[ot.slot] = 1;
+            if (was2[ot.slot] && foundEdge[ot.slot] === -Infinity) foundEdge[ot.slot] = a + i + 1;   // the run's later sample, as the live count lands
+          }
+          if (z === 2 && !occluded(frL.eye, ot, others)) {
+            in3[ot.slot] = 1;
+            if (was3[ot.slot] && found[ot.slot] === -Infinity) found[ot.slot] = a + i + 1;
+          }
         }
+        was3.set(in3); was2.set(in2);
       }
       for (let q = 1; q < NSLOTS; q++) {
         if (found[q] > last[q]) last[q] = found[q];
@@ -487,6 +559,7 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
   // after it (the joints jitter at 25 Hz, and the eyes' own reflex holds the
   // seen world steady through small head movements), and snaps on a seek.
   const raw = newFrame(), fr = newFrame();
+  const fwdC = new THREE.Vector3(0, 0, 1);               // fr's line with its pitch held within EYE_PITCH of level (seenAxis)
   const frM = new THREE.Matrix4(), frQ = new THREE.Quaternion(), frQT = new THREE.Quaternion();
   const FR_TAU = 0.1, EYE_TAU = 0.08;
   let frSnap = true;
@@ -543,10 +616,9 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
     // it on scattered pixels, however far the view is zoomed out
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
     uniforms: {
-      uEye: { value: fr.eye }, uFwd: { value: fr.fwd }, uUp: { value: fr.up }, uLeft: { value: fr.left },
+      uEye: { value: fr.eye }, uFwdC: { value: fwdC },
       uKnown: { value: 0 }, uDim: { value: 0.45 }, uTargetH: { value: TARGET_H },
-      uSeen: { value: SEEN_DEG }, uPeri: { value: PERI_DEG }, uTemp: { value: TEMP_DEG },
-      uUpDeg: { value: UP_DEG }, uDownDeg: { value: DOWN_DEG } },
+      uSeen: { value: SEEN_DEG }, uPeri: { value: PERI_DEG } },
     vertexShader: FIELD_VERT, fragmentShader: FIELD_FRAG });
   const fieldMesh = new THREE.Mesh(fieldGeo, fieldMat);
   fieldMesh.position.y = 0.021;
@@ -572,18 +644,20 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
     for (const q of players) {
       if (q === pl || !q.rig.visible || eyeOn) { if (q.seenSprite) q.seenSprite.visible = false; continue; }
       if (!q.seenSprite) { q.seenSprite = makeTextSprite(); q.rig.add(q.seenSprite); }
-      // the number is the time since the last clear sight; the colour is how
-      // long they have also been out of the edge of vision: a player held in
-      // the peripheral band for 17 s is known about, not looked at, and reads
-      // white; one out of the field altogether goes amber, then red
-      const sp = q.seenSprite, z = zones[q.slot], age = (frame - last[q.slot]) / FPS, ageE = (frame - lastEdge[q.slot]) / FPS;
-      let t, fg = !isFinite(ageE) || lbPending ? '#9ab' : ageE < 3 ? '#ffffff' : ageE < 8 ? '#FFD54F' : '#FF7043';
-      if (!isFinite(age)) t = lbPending ? '\u2026' : '\u2014';
+      // the number is the time since the player was last in view, at least
+      // in the edge of vision; the glyph where they stand this moment. In
+      // view now the number is "now", green in clear sight (detail), white
+      // at the edge; out of view the colour ages with the number
+      const sp = q.seenSprite, z = zones[q.slot], age = (frame - lastEdge[q.slot]) / FPS;
+      const reading = lbPending || needLook;                 // the history is still to be read back
+      let t, fg = !isFinite(age) || reading ? '#9ab' : age < 3 ? '#ffffff' : age < 8 ? '#FFD54F' : '#FF7043';
+      if (!isFinite(age)) t = reading ? '\u2026' : '\u2014';
       else t = (age < 10 ? age.toFixed(1) : String(Math.round(age))) + ' s';
       let text;
       if (!fresh) { text = '? ' + t; fg = '#9ab'; }                       // the gaze is a guess
-      else if (z === 3) { text = '\u25cf now'; fg = '#00E676'; }
-      else text = (z === 2 ? '\u25d0 ' : z === 1 ? '\u25cb ' : '') + t;   // ◐ the edge of vision, ○ the far edge
+      else if (z === 2) { text = '\u25cf now'; fg = '#00E676'; }          // clear sight
+      else if (z === 1) { text = '\u25d0 now'; fg = '#ffffff'; }          // the edge of vision
+      else text = t;                                                       // out of view
       if (sp.userData.text !== text || sp.userData.fg !== fg) {
         sp.userData.text = text; sp.userData.fg = fg;
         drawTextSprite(sp, text, fg);
@@ -624,6 +698,7 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
     depthTest: false, depthWrite: false,
     uniforms: {
       tCube: { value: null }, uScale: { value: new THREE.Vector2(1, 1) }, uCy: { value: 0 }, uK: { value: EYE_K },
+      uAxisC: { value: new THREE.Vector3(0, 0, 1) },
       uKnown: { value: 1 }, uTexel: { value: 90 / 1024 }, uSeen: { value: SEEN_DEG }, uPeri: { value: PERI_DEG },
       uBlur: { value: dial('eyeblur', 0.6) }, uBlurFrom: { value: dial('eyeblurfrom', 0.3) },
       uGrey: { value: dial('eyegrey', 0) }, uGreyFrom: { value: dial('eyegreyfrom', 0.3) },
@@ -706,6 +781,7 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
     tC.crossVectors(tB, tA).normalize();                   // up × fwd = left
     tM.makeBasis(tC, tB, tA);
     qT.setFromRotationMatrix(tM);
+    eyeMat.uniforms.uAxisC.value.set(fwdC.dot(tC), fwdC.dot(tB), fwdC.dot(tA));   // the held axis in the cube's frame
     // fr is already eased (see easeFrame), so the picture takes it as it is
     smQ.copy(qT); smEye.copy(fr.eye); eyeInit = true;
     cube.position.copy(smEye); cube.quaternion.copy(smQ);
@@ -799,24 +875,39 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
     const fresh = live || clock - lastDataT < HOLD;
     if (!fresh) standIn(pl);
     easeFrame(dt, frSnap || sought || cutNow); frSnap = false;
+    seenAxis(fr.fwd, fwdC);
     // the field dims over a while and comes back quickly: joints that drop out
     // for a second at the edge of the broadcast picture barely dim it
     known += ((fresh ? 1 : 0) - known) * Math.min(dt / (fresh ? 0.2 : 0.6), 1);
     const sure = known >= 0.5;                            // what the labels and the chip go by
     fieldMat.uniforms.uKnown.value = known;
-    // the sightings: a seek or a cut throws the history away and reads it back
+    // the sightings: a seek or a cut throws the history away and reads it
+    // back; a playhead running backwards (a held rewind) drops what now lies
+    // ahead of it, and the reading back waits for the run to stop
+    const back = frame < prevFrame;
+    prevFrame = frame;
     if (sought || cutNow) resetSight();
-    if (needLook && !lbPending) { needLook = false; lookback(slot, f0); }
+    else if (back) unsee(frame);
+    if (needLook && !lbPending && !back) { needLook = false; lookback(slot, f0); }
     others.length = 0;
     for (const q of players) if (q.rig.visible) others.push(q.rig.position);
     for (const q of players) {
       if (q === pl || !q.rig.visible) { zones[q.slot] = 0; continue; }
       tA.set(q.rig.position.x, q.rig.position.y + TARGET_H, q.rig.position.z);
       let { zone } = zoneOf(fr, tA);
-      if (zone === 3 && occluded(fr.eye, q.rig.position, others)) zone = 2;
+      if (zone === 2 && occluded(fr.eye, q.rig.position, others)) zone = 1;
       zones[q.slot] = zone;
-      if (fresh && zone === 3) last[q.slot] = frame;      // a sighting counts on the data, not the eased picture
-      if (fresh && zone >= 2) lastEdge[q.slot] = frame;
+      // a sighting counts while the head data is there, once the zone has
+      // held the player FIX_F frames: a fixation rather than a flicker of
+      // the head in the data, for the edge of vision as for the cone
+      if (fresh && zone === 2) {
+        if (!(fixAt[q.slot] <= frame)) fixAt[q.slot] = frame;
+        if (frame - fixAt[q.slot] >= FIX_F) last[q.slot] = frame;
+      } else fixAt[q.slot] = NaN;
+      if (fresh && zone >= 1) {
+        if (!(fixAtE[q.slot] <= frame)) fixAtE[q.slot] = frame;
+        if (frame - fixAtE[q.slot] >= FIX_F) lastEdge[q.slot] = frame;
+      } else fixAtE[q.slot] = NaN;
     }
     updateLabels(pl, frame, zones, sure);
     chip(pl, sure);
