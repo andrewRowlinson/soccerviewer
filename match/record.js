@@ -74,7 +74,7 @@ export function createRecorder({ renderer, picture, ui, match, moments, last, FP
   const showSizes = () => {
     for (const [size, x] of Object.entries(SIZES))
       radio('recSize', size).parentElement.querySelector('small').textContent =
-        `10 s: ${Math.round(SHAPES[shapeNow()].mbit * x * 10 / 8)} MB`;
+        `${Math.round(SHAPES[shapeNow()].mbit * x * 10 / 8)} MB`;
   };
   try {
     const kept = JSON.parse(localStorage.getItem(STORE) ?? '{}');

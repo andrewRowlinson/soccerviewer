@@ -93,6 +93,7 @@
   #recOpts fieldset label:has(:focus-visible) { outline: 2px solid #4fc3f7; }
   #recOpts fieldset input { position: absolute; opacity: 0; pointer-events: none; }
   #recOpts fieldset small { display: block; color: #8ab; }
+  #recSizeNote { color: #8ab; margin-top: -4px; text-align: center; }
   #recOpts input[type=text], #recOpts select { width: 100%; box-sizing: border-box; font: inherit; color: #eee;
              background: #2e3540; border: 1px solid #4a5260; border-radius: 6px; padding: 5px 8px; }
   #recDone { background: #1b212b; color: #eee; border: 1px solid #39424f; border-radius: 12px; padding: 16px; max-width: min(92vw, 860px); }
@@ -167,6 +168,7 @@
     <label><input type="radio" name="recSize" value="standard" checked>standard<small></small></label>
     <label title="the sharpest grass"><input type="radio" name="recSize" value="best">best<small></small></label>
   </fieldset>
+  <small id="recSizeNote">file size for 10 seconds of video</small>
   <label><input id="recHud" type="checkbox" checked> score, clock and player names</label>
   <input id="recCaption" type="text" maxlength="80" placeholder="caption (optional)" aria-label="caption">
   <label id="recMomentRow">record a whole moment
