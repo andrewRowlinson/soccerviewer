@@ -234,7 +234,7 @@ export async function loadPoseFile(url, scale = 1, onStatus = () => {}) {
 
 // ---- sources: where the frames come from ---------------------------------------------------
 // frame(p) gives Map(player_id -> joints) for pose frame p, or undefined;
-// ensure(p) hears the playhead every frame
+// ensure(p) hears the playhead every frame; ready(p): is p loaded
 // a whole file in memory: the sample, or ?pose=<url>
 class MemorySource {
   constructor(data) {
@@ -244,6 +244,7 @@ class MemorySource {
   frame(p) { return this.frames.get(p); }
   window() { return this.frames; }           // it is all here
   ensure() {}
+  ready() { return true; }
 }
 // the match's cache in OPFS (pose-store.js), read by window: BLOCK frames
 // from a quarter-block behind the playhead, read again once it comes within
@@ -264,6 +265,7 @@ class StoreSource {
     from = Math.max(this.first, from); to = Math.min(this.last, to);
     return to < from ? new Map() : this.store.read(from, to);
   }
+  ready(p) { return p >= this.lo && p + 1 <= this.hi; }
   ensure(p) {
     if (this.pending || !Number.isFinite(p)) return;
     if (p >= this.lo && p <= this.hi - MARGIN) return;
@@ -458,6 +460,13 @@ export class PoseDriver {
     }
   }
 
+  // is the pose for this tracking frame loaded? Asks for it when it is not
+  ready(frameId) {
+    if (this.test) return true;
+    const p = this.hold ?? frameId * POSE_PER_TRACKING;
+    this.src.ensure(p);
+    return this.src.ready(p);
+  }
   apply(ctx) {
     const { dt, frameId, players, slotByPid } = ctx;
     this.raw = !!ctx.raw;                                        // raw: the joints as the data has them (see the top)

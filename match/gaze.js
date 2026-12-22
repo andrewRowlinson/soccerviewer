@@ -82,6 +82,7 @@
 //               broadcast was away is not known. A held rewind runs the
 //               playhead back without a seek: the sightings now ahead of it
 //               are dropped and the history read back once it stops.
+import { timeHeld } from './time.js';
 import * as THREE from 'three';
 import { basis, JOINTS } from './pose.js';
 import { POSE_PER_TRACKING } from './pose-store.js';
@@ -339,24 +340,26 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
   const prj = new THREE.Vector3();
   function playerAt(cx, cy) {
     let best = null, bestD = 22 ** 2;
+    const r = canvas.getBoundingClientRect();                 // the window, but for a clip being recorded
     for (const q of players) {
       if (!q.rig.visible) continue;
       prj.copy(q.rig.position); prj.y += 1.0;
       prj.project(camera);
       if (prj.z > 1) continue;                                // behind the camera
-      const d = ((prj.x * 0.5 + 0.5) * innerWidth - cx) ** 2 + ((-prj.y * 0.5 + 0.5) * innerHeight - cy) ** 2;
+      const d = ((prj.x * 0.5 + 0.5) * r.width + r.left - cx) ** 2 + ((-prj.y * 0.5 + 0.5) * r.height + r.top - cy) ** 2;
       if (d < bestD) { bestD = d; best = q; }
     }
     return best;
   }
   let press = null;
   canvas.addEventListener('pointerdown', e => {
-    press = e.button === 0 && !eyeOn ? { x: e.clientX, y: e.clientY, at: performance.now() } : null;
-  });
+    press = e.button === 0 && !eyeOn
+      ? { x: e.clientX, y: e.clientY, at: performance.now(), q: playerAt(e.clientX, e.clientY) } : null;
+  }, true);   // ahead of the orbit controls, whose grab takes the tv zoom off and moves everyone on the screen
   canvas.addEventListener('pointerup', e => {
     const p = press; press = null;
     if (!p || eyeOn || performance.now() - p.at > 300 || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 5) return;
-    const q = playerAt(e.clientX, e.clientY);
+    const { q } = p;                                          // who was there when it went down
     if (!q) return;
     if (q.slot !== slot) { who.value = String(q.slot); select(q.slot); }
     else unpick();                                             // a second click on the picked player lets go
@@ -728,7 +731,7 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
   const rOf = deg => EYE_K * Math.tan(deg / DEG / EYE_K);
   function fitProjection() {
     const rT = rOf(TEMP_DEG), rU = rOf(UP_DEG), rD = rOf(DOWN_DEG);
-    const aspect = innerWidth / Math.max(1, innerHeight), halfH = (rU + rD) / 2;
+    const aspect = camera.aspect, halfH = (rU + rD) / 2;
     let sx, sy;
     if (aspect >= rT / halfH) { sy = halfH; sx = halfH * aspect; } else { sx = rT; sy = rT / aspect; }
     eyeMat.uniforms.uScale.value.set(sx * 1.01, sy * 1.01);
@@ -848,6 +851,7 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
     renderer.render(quadScene, quadCam);
     renderer.xr.enabled = xr;
     sm.autoUpdate = auto;
+    if (timeHeld()) { lastT = 0; return true; }            // a clip is being recorded: slow is fine, soft is not
     const now = performance.now();
     if (lastT && now - lastT < 250) slow = now - lastT > 28 ? slow + (now - lastT) : Math.max(0, slow - (now - lastT));
     lastT = now;
@@ -934,6 +938,11 @@ export function createGaze({ scene, camera, renderer, controls, players, match, 
   }
 
   return { select, tick, render, enterEye, exitEye,
+           // the chip's words, for the text drawn into a recorded clip
+           get hud() {
+             return chipEl.classList.contains('on')
+               ? { text: chipText.textContent, guess: chipEl.classList.contains('guess'), deg: chipAtk.hidden ? null : arrowDeg } : null;
+           },
            get slot() { return slot; }, get eyeOn() { return eyeOn; }, get frame() { return fr; }, get last() { return last; },
            get lastEdge() { return lastEdge; },
            get state() { return { known, fresh: clock - lastDataT < HOLD, lastDataT, clock, lbPending, size }; } };

@@ -6,6 +6,7 @@
 // finds and loses them, setClip / setClipInstant to change the animation,
 // applyKits when the kits in use change.
 import * as THREE from 'three';
+import { viewNow } from './time.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { prepareBody, patchKitMaterial, patchSkinMaterial } from './graphics.js';
 import { inkOn, numberInk, kitTexture, stripOf } from './kits.js';
@@ -301,7 +302,7 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
   function showPlayer(pl, det, dt) {
     pl.rig.visible = true;
     if (!pl.wasVisible) {
-      pl.wasVisible = true; pl.appearAt = performance.now(); pl.det = det ? 1 : 0;
+      pl.wasVisible = true; pl.appearAt = viewNow(); pl.det = det ? 1 : 0;
       pl.ox = pl.oz = 0;   // stale action offset must not survive a reappearance
     }
     // smoothed: the 10 fps detected flag flaps at coverage edges, so the two
@@ -317,7 +318,7 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
       if (!pl.poseTint) { pl.poseTint = true; pl.icoTracked.material.color.copy(ICON_POSITION); }
       posed = pl.posed = (pl.posed ?? 0) + ((poseDrv.posedNow.has(pl.slot) ? 1 : 0) - (pl.posed ?? 0)) * Math.min(dt * 5, 1);
     }
-    const a = Math.min(1, (performance.now() - pl.appearAt) / 400);
+    const a = Math.min(1, (viewNow() - pl.appearAt) / 400);
     for (const m of pl.mats) { m.transparent = a < 1; m.opacity = a; }
     const seen = a * Math.max(0, (pl.det - 0.4) / 0.6);
     pl.icoTracked.material.opacity = seen * (1 - posed) * 0.85;

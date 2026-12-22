@@ -5,7 +5,7 @@
 <!-- Content-Security-Policy as a meta tag, since GitHub Pages can't send
      headers. 'wasm-unsafe-eval', blob: and 'unsafe-inline' are all required:
      without them DuckDB won't load and the page stays blank. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self' blob:; img-src 'self' data: blob:; media-src blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <title>soccerviewer</title>
 <style>
   body { margin: 0; background: #14181f; color: #eee; font: 14px/1.4 system-ui; overflow: hidden; }
@@ -67,6 +67,36 @@
   #helpBox kbd { background: #2e3540; border: 1px solid #4a5260; border-radius: 4px;
                  padding: 0 6px; font: 12px/1.6 system-ui; }
   #helpBox .k { color: #8ab; }
+  /* recording a clip (record.js) */
+  #recBox { display: flex; }
+  #recBox[hidden], #recOpts[hidden], #recDone [hidden] { display: none; }
+  #rec { border-radius: 6px 0 0 6px; min-width: 7.2em; text-align: left; font-variant-numeric: tabular-nums; }
+  #recMore { border-radius: 0 6px 6px 0; border-left: 0; padding: 4px 8px; }
+  #rec i { display: inline-block; width: 10px; height: 10px; margin-right: 7px; border-radius: 50%; background: #ff4d4f; }
+  #rec.on { background: #7d1f24; border-color: #ff4d4f; }
+  #rec.on i { border-radius: 2px; background: #fff; }
+  #rec:disabled, #recMore:disabled { opacity: .55; cursor: default; }
+  body.rec :is(#hud, #chip, #eyeChip, #cut) { visibility: hidden; }   /* the overlay says it, as the video will */
+  canvas.shaped, #recOverlay { position: fixed; left: var(--rec-x); top: var(--rec-y); }
+  canvas.shaped { outline: 2px solid #ff4d4f; }
+  #recOverlay { width: var(--rec-w); height: var(--rec-h); pointer-events: none; }
+  #recOpts { position: fixed; right: 12px; z-index: 6; width: 17em; max-width: calc(100vw - 48px);
+             display: flex; flex-direction: column; gap: 10px; padding: 14px 16px;
+             background: #1b212b; border: 1px solid #39424f; border-radius: 12px; }
+  #recOpts fieldset { border: 0; margin: 0; padding: 0; display: flex; gap: 6px; }
+  #recOpts fieldset label { flex: 1; text-align: center; padding: 6px 2px; border: 1px solid #4a5260; border-radius: 6px; cursor: pointer; }
+  #recOpts fieldset label:has(:checked) { border-color: #4fc3f7; background: #24384a; }
+  #recOpts fieldset label:has(:focus-visible) { outline: 2px solid #4fc3f7; }
+  #recOpts fieldset input { position: absolute; opacity: 0; pointer-events: none; }
+  #recOpts fieldset small { display: block; color: #8ab; }
+  #recOpts input[type=text], #recOpts select { width: 100%; box-sizing: border-box; font: inherit; color: #eee;
+             background: #2e3540; border: 1px solid #4a5260; border-radius: 6px; padding: 5px 8px; }
+  #recDone { background: #1b212b; color: #eee; border: 1px solid #39424f; border-radius: 12px; padding: 16px; max-width: min(92vw, 860px); }
+  #recDone::backdrop { background: #000a; }
+  #recDone video { display: block; max-width: 100%; max-height: 66vh; margin: 0 auto; border-radius: 6px; background: #000; }
+  #recDone div { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+  #recNote { color: #8ab; flex: 1; min-width: 12em; }
+  #recSave { text-decoration: none; background: #1f7ab8; color: #fff; border: 1px solid #4fc3f7; border-radius: 6px; padding: 4px 16px; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -89,6 +119,7 @@
   <div><b>raw</b> <span class="k">the feed as recorded, nothing smoothed or moved — kicks may miss, feet may sink; tick <b>pose</b> for its exact joints</span></div>
   <div><b>names</b> <span class="k">label every player; hovering a player names them too</span></div>
   <div><b>markers</b> <span class="k">the icons above the players, explained below</span></div>
+  <div><b>record</b> or <kbd>R</kbd> <span class="k">make a video of what you see, moving about as you like; press again to stop, then save it. <b>▾</b> has the shape, a caption, and whole goals in one click</span></div>
   <div><b>stadium</b> <span class="k">the stands around the pitch — scenery, not data</span></div>
   <div id="helpGaze" style="display:none"><b>player…</b> <span class="k">with body pose: pick a player there or click one on the pitch, and the pitch shades by what they can see — clear within 30° of the head's line, its pitch held within 15° of level (detail), a lighter shade to the edge of vision at 90°, dark out of view — while the others carry how long since this player last had them in view (within 90° of the head's line): <b>● now</b> in clear sight · <b>◐ now</b> at the edge of vision · a bare time out of view · <b>—</b> not in view in the last 30 s · <b>?</b> no head data; the colour ages with the number. The chip at the top names them and its arrow points the way their team attacks (up the 🚁 plan, which turns for them; through their eyes, down means behind). <kbd>Esc</kbd>, a second click on the player or the menu's top entry lets go</span><br>
        <span style="filter:grayscale(1)">🧍</span> <span class="k">through their eyes: sharp over the middle, a little soft toward the edge, in colour to the limit of the field, black beyond · <kbd>Esc</kbd>, 🚁 or <b>tv</b> to leave</span></div>
@@ -120,7 +151,29 @@
     <input id="markers" type="checkbox" checked> markers</label>
   <label id="stadiumlbl" title="the stands, boards and corner flags — scenery, not data">
     <input id="stadium" type="checkbox" checked> stadium</label>
+  <span id="recBox" hidden>
+    <button id="rec"><i></i><span id="recLabel">record</span></button>
+    <button id="recMore" title="recording options" aria-label="recording options" aria-expanded="false" aria-controls="recOpts">▾</button>
+  </span>
 </div>
+<div id="recOpts" hidden>
+  <fieldset aria-label="shape of the video">
+    <label><input type="radio" name="recShape" value="wide" checked>wide<small>16:9</small></label>
+    <label><input type="radio" name="recShape" value="square">square<small>1:1</small></label>
+    <label><input type="radio" name="recShape" value="tall">tall<small>9:16</small></label>
+  </fieldset>
+  <label><input id="recHud" type="checkbox" checked> score, clock and player names</label>
+  <input id="recCaption" type="text" maxlength="80" placeholder="caption (optional)" aria-label="caption">
+  <label id="recMomentRow">record a whole moment
+    <select id="recMoment"><option value="">choose one to start…</option></select></label>
+</div>
+<dialog id="recDone" aria-label="your clip">
+  <video id="recVideo" controls loop muted playsinline></video>
+  <div><span id="recNote"></span>
+    <button id="recClose">close</button>
+    <button id="recShare" hidden>share…</button>
+    <a id="recSave">save video</a></div>
+</dialog>
 <div id="views">
   <button id="homeBtn" title="all matches — back to the landing page">⌂</button>
   <button data-view="heli" title="helicopter view, follows the ball — click again to swap ends">🚁</button>
@@ -181,6 +234,7 @@ import { adoptBody, createPlayers } from './players.js';
 import { createAnimator } from './animate.js';
 import { createBall } from './ball.js';
 import { createCameraMoves } from './camera.js';
+import { createRecorder } from './record.js';
 import ballUrl from './assets/ball.glb?url';
 import clipsUrl from './assets/clips.glb?url';
 import sculptUrl from './assets/player.glb?url';
@@ -291,7 +345,7 @@ const tracking = createTracking({ conn, N, NSLOTS, slotByPid, FPS,
   onBusy: busy => { status.textContent = busy ? '⏳' : ''; } });
 
 // ---------- 5. the stadium (scene.js): scene, camera, renderer, controls, open air ----------
-const { scene, camera, renderer, governor, controls, sky, ground, sunDir } =
+const { scene, camera, renderer, governor, picture, controls, sky, ground, sunDir } =
   createScene({ dpr: PARAMS.get('dpr'), pitch });
 // the stands, boards and corner flags (stadium.js); the checkbox, or
 // ?stadium=0, leaves the pitch in open country
@@ -446,21 +500,32 @@ const feet = window.__viewer.feet = createFootCollisions(players, restBones);
 // track, leashed to the feet of the man on it, in a thrower's hands, flown
 // into the net on a goal the track lost
 const { ball, resizeBall, trackBall, goalGlueWindow, placeBall } = createBall({
-  ballGlb, scene, camera, players, effects, toWorld, NSLOTS,
+  ballGlb, scene, camera, picture, players, effects, toWorld, NSLOTS,
   allThrows, allHolds, allActions, goalGlues, THROW_CARRY, THROW_PRE,
   groundShade: ground.userData.uniforms.uBall.value });
 window.__viewer.ball = ball;
 
 // how the viewing camera moves (camera.js): W A S D, the view snaps, tv
 // and 🚁 follow, the glide onto the play after a moments jump
-const { applyPan, tickSnap, clampAbovePitch, recenterCamera, tickFollow } =
-  createCameraMoves({ camera, controls, ball, players, match, pitch });
+const { applyPan, tickSnap, clampAbovePitch, recenterCamera, tickFollow, cutCamera } =
+  createCameraMoves({ camera, controls, picture, ball, players, match, pitch });
 
 // what each player's body does this frame, and the scorer's late run (animate.js)
 const { animatePlayer, pullScorer } = createAnimator({
   players, showPlayer, hidePlayer, setClip, setClipInstant, setBlend, clipOf, FPS, NSLOTS, toWorld,
   throwsBySlot, actionsBySlot, ghostBySlot, carryBySlot, holdBySlot, spansBySlot,
   MAX_PRE, THROW_SLOW, THROW_PRE, THROW_POST, THROW_SETUP, THROW_CARRY, effects, ball });
+
+// the record button (record.js)
+const recorder = window.__viewer.recorder = createRecorder({ renderer, picture, ui, match, moments, last: N - 1, FPS,
+  cutCamera, eyeHud: () => gaze?.hud ?? null });
+// is everything for the picture dt from now loaded: the tracking window and, when there is one, the pose
+const dataReady = dt => {
+  const next = ui.peek(dt);
+  if (!tracking.ensure(next)) return false;
+  const pose = window.__viewer.pose, w = tracking.win;
+  return !pose || pose.ready(w.frameIds[Math.floor(next) - w.start]);
+};
 
 // ---------- 9. the render loop ----------
 // Every frame, in this order: the playhead moves (ui) → the tracking window
@@ -469,7 +534,9 @@ const { animatePlayer, pullScorer } = createAnimator({
 // scorer's late run (ball, animate) → the body pose over the clips (pose.js)
 // → the ball onto the feet, the hands or into the net (ball) → trail, pulses,
 // the possession ring (effects) → chip, clock, score (ui) → the camera
-// (camera) → the per-frame hooks → draw.
+// (camera) → the per-frame hooks → draw
+// → the picture into the video, while a clip is recorded (record). That one
+// also holds the loop back until the next video frame is due and its data in.
 window.__viewer.frame = () => ui.frame;   // for the __viewer.probe() debug helper
 let lastFrameId = -1;   // source frame_id of the last picture: a jump is a cut
 const clock = new Clock();
@@ -479,10 +546,11 @@ const win0 = await tracking.load(0);
 trace('window 0 ready: ' + win0.start + '..' + win0.end);
 
 renderer.setAnimationLoop(() => {
-  const dt = Math.min(clock.getDelta(), 0.1);  // hidden-tab gaps must not teleport time
+  if (recorder.wait(dataReady)) return;   // the last picture stays up
+  const dt = recorder.dt(Math.min(clock.getDelta(), 0.1));  // hidden-tab gaps must not teleport time
   sky.update(dt);
   stadium.update(dt);
-  if (!gaze?.eyeOn) governor.tick(dt);   // (the eye view's frames are its own affair: it steps its faces down itself)
+  if (!gaze?.eyeOn && !picture.shape) governor.tick(dt);   // (the eye view's frames are its own affair: it steps its faces down itself)
   if (!gaze?.eyeOn) applyPan(dt);   // (through a player's eyes the camera is his)
   tickSnap(dt);
   // the playhead moves first (ui.js): frame is the timeline position this
@@ -549,7 +617,7 @@ renderer.setAnimationLoop(() => {
   effects.updatePulses();
   const spl = span && players[span.slot - 1];
   const onBall = !!(spl && spl.rig.visible);
-  if (onBall) effects.showRing(spl.rig.position.x, spl.rig.position.z);
+  if (onBall && !(gaze?.eyeOn && gaze.slot === span.slot)) effects.showRing(spl.rig.position.x, spl.rig.position.z);
   else effects.hideRing();
   ui.chip(onBall ? span : null);   // the name chip
 
@@ -581,6 +649,7 @@ renderer.setAnimationLoop(() => {
   turf.setVisible(!gaze?.slot && !ui.cam);
   turf.update(camera);
   if (!(gaze && gaze.render())) renderer.render(scene, camera);   // the eye view draws its own picture
+  recorder.grab(dataReady);
 });
 
 </script>

@@ -9,6 +9,7 @@
 // here because the swatches change them; everything that dresses a player
 // reads ui.kits.
 import { Vector3 } from 'three';
+import { viewNow } from './time.js';
 import { normHex, inkOn, ringOf, numberInk, computeKits } from './kits.js';
 
 // createUI({ match, roster, N, FPS, params, teamTag, dlog }) -> ui
@@ -25,7 +26,7 @@ export function createUI({ match, roster, N, FPS, params, teamTag, dlog }) {
   // Painted immediately from the feed's colours to avoid a flash of plain
   // text during boot; bindPlayers() re-paints from `kits` with the swatches.
   const teamsEl = document.getElementById('teams');
-  let scoreEl = null;
+  let scoreEl = null, pills = [];
   function paintTeams(homeShirt, homeInk, awayShirt, awayInk, onPick) {
     const pill = (name, bg, ink, team) => {
       const el = document.createElement('span');
@@ -42,6 +43,8 @@ export function createUI({ match, roster, N, FPS, params, teamTag, dlog }) {
       }
       return el;
     };
+    pills = [{ tag: teamTag(match.home_name), shirt: homeShirt, ink: homeInk },
+             { tag: teamTag(match.away_name), shirt: awayShirt, ink: awayInk }];
     scoreEl = document.createElement('span');
     scoreEl.className = 'sc';
     const tail = document.createElement('span');
@@ -120,6 +123,7 @@ export function createUI({ match, roster, N, FPS, params, teamTag, dlog }) {
   const scrub = document.getElementById('scrub');
   scrub.max = N - 1;
   const togglePlay = () => { playing = !playing; playBtn.textContent = playing ? '❚❚' : '▶'; };
+  const setPlaying = on => { if (on !== playing) togglePlay(); };
   playBtn.onclick = togglePlay;
   // spacebar = play/pause, unless a menu or a text field has focus
   window.addEventListener('keydown', e => {
@@ -180,17 +184,19 @@ export function createUI({ match, roster, N, FPS, params, teamTag, dlog }) {
   // ---- the moments menu ----
   const jumpSel = document.getElementById('jump');
   let pendingCenter = null;   // frame at which to glide the camera onto the play
+  // to a moment: ~2.5 s of build-up by default; set pieces carry a longer
+  // pre-roll (pre) so the setup is visible. A jump implies play
+  function goTo({ seq, pre }, { play = true } = {}) {
+    frame = Math.max(0, seq - (pre || 25));
+    scrub.value = Math.floor(frame);
+    justSought = true;
+    pendingCenter = Math.floor(frame);
+    setPlaying(play);
+  }
   jumpSel.onchange = () => {
     const s = parseInt(jumpSel.value);
     if (!isNaN(s)) {
-      // ~2.5 s of build-up by default; set pieces carry a longer pre-roll
-      // (data-pre) so the setup is visible
-      const pre = parseInt(jumpSel.selectedOptions[0]?.dataset.pre) || 25;
-      frame = Math.max(0, s - pre);
-      scrub.value = Math.floor(frame);
-      justSought = true;
-      pendingCenter = Math.floor(frame);
-      if (!playing) togglePlay();           // a jump implies play
+      goTo({ seq: s, pre: parseInt(jumpSel.selectedOptions[0]?.dataset.pre) });
     }
     jumpSel.value = '';                     // so the same moment can be re-picked
     jumpSel.blur();                         // give spacebar back to play/pause
@@ -244,6 +250,14 @@ export function createUI({ match, roster, N, FPS, params, teamTag, dlog }) {
     get frame() { return frame; },
     get playing() { return playing; },
     get speed() { return speed; },
+    // what the HUD says now, for the text drawn into a recorded clip
+    get hud() {
+      return { teams: pills, score: scoreEl.textContent, clock: clockEl.textContent.split(' ')[0],
+               chip: chipSlot ? { text: chipEl.textContent, colour: chipEl.style.borderLeftColor } : null };
+    },
+    setPlaying, goTo,
+    // where the playhead will be dt from now, if it plays on
+    peek(dt) { return playing ? Math.min(frame + dt * FPS * speed, N - 1) : frame; },
     set scoreSteps(steps) { scoreSteps = steps; },
     showScore,
     fillMoments,
@@ -307,8 +321,8 @@ export function createUI({ match, roster, N, FPS, params, teamTag, dlog }) {
     // the ⏩ badge: lit for 1.2 s from a cut (a seek crosses frames too, but
     // nothing was skipped, so it passes false)
     cut(justCut) {
-      if (justCut) cutBadgeUntil = performance.now() + 1200;
-      cutEl.style.opacity = performance.now() < cutBadgeUntil ? 1 : 0;
+      if (justCut) cutBadgeUntil = viewNow() + 1200;
+      cutEl.style.opacity = viewNow() < cutBadgeUntil ? 1 : 0;
     },
 
     // once the players exist: the kit swatches (clicking a team name opens
@@ -335,13 +349,14 @@ export function createUI({ match, roster, N, FPS, params, teamTag, dlog }) {
       const v = new Vector3();
       canvas.addEventListener('pointermove', e => {
         let best = null, bestD = 22 ** 2;
+        const r = canvas.getBoundingClientRect();      // the window, but for a clip being recorded
         for (const pl of players) {
           if (!pl.rig.visible) continue;
           v.copy(pl.rig.position); v.y += 1.0;      // chest height
           v.project(camera);
           if (v.z > 1) continue;                     // behind the camera
-          const sx = (v.x * 0.5 + 0.5) * innerWidth;
-          const sy = (-v.y * 0.5 + 0.5) * innerHeight;
+          const sx = (v.x * 0.5 + 0.5) * r.width + r.left;
+          const sy = (-v.y * 0.5 + 0.5) * r.height + r.top;
           const d = (sx - e.clientX) ** 2 + (sy - e.clientY) ** 2;
           if (d < bestD) { bestD = d; best = pl; }
         }

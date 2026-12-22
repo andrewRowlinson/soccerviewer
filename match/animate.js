@@ -12,6 +12,7 @@
 // pullScorer runs the scorer's late run onto the strike spot of a glued
 // goal, before the pose anchors on him.
 import { MathUtils } from 'three';
+import { viewNow } from './time.js';
 import { CLIPS, ACTION_CLIPS, RUNGS, SLOW, IDLE_OUT, IDLE_IN, WALK_START, WALK_OUT, WALK_IN, JOG_MIN_RATE, GETUP_SLOW,
          TACKLE_REACH, baseKey } from './clips.js';
 
@@ -400,8 +401,8 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
         }
         pl.rig.rotation.y = pl.yaw;
         if (act.release && Math.abs(frame - act.seq) <= 0.8 &&
-            performance.now() - (act.pulsedAt || 0) > 900) {
-          act.pulsedAt = performance.now();
+            viewNow() - (act.pulsedAt || 0) > 900) {
+          act.pulsedAt = viewNow();
           const base = baseKey(act.key);      // a sprinting shot is still a shot
           effects.spawnPulse(ball.position.x, ball.position.z,
                              effects.PULSE_COLORS[base] ?? 0xffffff);

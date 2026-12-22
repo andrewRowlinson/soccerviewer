@@ -5,6 +5,7 @@
 // could not see. createEffects({scene, pitch}) builds them; the render
 // loop calls the tick methods once a frame.
 import * as THREE from 'three';
+import { viewNow } from './time.js';
 
 export function createEffects({ scene, pitch }) {
   const { HALF_W, toWorld } = pitch;
@@ -110,10 +111,10 @@ export function createEffects({ scene, pitch }) {
       tracePts[i * 3 + 2] = from.z + (to.z - from.z) * t;
     }
     traceGeo.attributes.position.needsUpdate = true;
-    traceUntil = performance.now() + 2400;
+    traceUntil = viewNow() + 2400;
   }
   function tickTrace() {
-    traceLine.material.opacity = Math.max(0, (traceUntil - performance.now()) / 2400) * 0.85;
+    traceLine.material.opacity = Math.max(0, (traceUntil - viewNow()) / 2400) * 0.85;
     traceLine.visible = traceLine.material.opacity > 0.01;
   }
 
@@ -135,10 +136,10 @@ export function createEffects({ scene, pitch }) {
     p.mesh.material.color.set(color);
     p.mesh.position.set(x, 0.03, z);
     p.mesh.scale.setScalar(1);
-    p.t0 = performance.now(); p.mesh.visible = true;
+    p.t0 = viewNow(); p.mesh.visible = true;
   }
   function updatePulses() {
-    const now = performance.now();
+    const now = viewNow();
     for (const p of pulsePool) {
       if (!p.mesh.visible) continue;
       const t = (now - p.t0) / 600;
@@ -166,7 +167,7 @@ export function createEffects({ scene, pitch }) {
   // show the trail in this colour for the next 1.4 s
   function startTrail(color) {
     trailMat.color.set(color);
-    trailUntil = performance.now() + 1400;
+    trailUntil = viewNow() + 1400;
   }
   // trail follows the final (post-glue) ball position; a cut restarts it so
   // the line never spans a teleport
@@ -179,7 +180,7 @@ export function createEffects({ scene, pitch }) {
       trailPos[(TRAIL_N - 1) * 3 + 2] = ballPos.z;
     }
     trailGeo.attributes.position.needsUpdate = true;
-    trailMat.opacity = Math.max(0, (trailUntil - performance.now()) / 1400) * 0.8;
+    trailMat.opacity = Math.max(0, (trailUntil - viewNow()) / 1400) * 0.8;
     trailLine.visible = trailMat.opacity > 0.02;
   }
   // possession marker under the player on the ball

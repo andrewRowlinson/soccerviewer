@@ -12,9 +12,9 @@
 // the turf.
 import * as THREE from 'three';
 
-// createCameraMoves({ camera, controls, ball, players, match, pitch })
-//   -> { applyPan, tickSnap, clampAbovePitch, recenterCamera, tickFollow }
-export function createCameraMoves({ camera, controls, ball, players, match, pitch }) {
+// createCameraMoves({ camera, controls, picture, ball, players, match, pitch })
+//   -> { applyPan, tickSnap, clampAbovePitch, recenterCamera, tickFollow, cutCamera }
+export function createCameraMoves({ camera, controls, picture, ball, players, match, pitch }) {
   const { SCALE, HALF_L, toWorld } = pitch;
   // W A S D pan camera + target across the pitch (camera-relative). The arrows
   // drive the timeline instead (see the play controls)
@@ -202,12 +202,13 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
   let heliFollow = false;
   const heliLock = new THREE.Vector3();
   const HELI_EDGE = 4;                          // metres of surround allowed in frame
-  // the control bar lies over the bottom of the picture, and a goal behind it
+  // the control bar lies over the bottom of the picture (not while a clip is
+  // recorded: the picture then stands clear of it), and a goal behind it
   // is not in view: bar is its share of the height, and the hover frames the
   // part above it, whose middle sits bar x halfV up the screen
   let bar = 0;
   const barEl = document.getElementById('bar');
-  const readBar = () => { bar = barEl ? Math.min(barEl.offsetHeight / innerHeight, 0.4) : 0; };
+  const readBar = () => { bar = barEl && !picture.shape ? Math.min(barEl.offsetHeight / innerHeight, 0.4) : 0; };
   if (barEl) new ResizeObserver(readBar).observe(barEl);
   addEventListener('resize', readBar);
   // up: the pitch axis's share of screen-up, +1 / -1 by which goal is on top
@@ -333,6 +334,7 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
   // tv follow and 🚁 follow. win: the resident tracking window, i0 / i1 / k
   // the frame pair and blend this picture shows; leashSlot: whose feet the
   // ball is leashed to (-1: nobody), the heli's first guess at the carrier
+  const NARROW = 1.3, tvMid = new THREE.Vector3();
   function tickFollow(dt, sought, win, i0, i1, k, leashSlot, pick) {
     // ---- tv follow: aim and zoom the real camera at what it was framing ----
     // Fixed position, so only the look-at and fov move. The fov is fitted to
@@ -353,14 +355,21 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
       mid = new THREE.Vector3();
       cor.forEach(c => mid.add(c));
       mid.multiplyScalar(0.25);
+      // a square or upright picture cannot hold the broadcast's whole width
+      // without shrinking the play to a strip: it keeps the height and
+      // follows the ball along it
+      if (camera.aspect < NARROW) {
+        const xs = cor.map(c => c.x);
+        tvMid.set(THREE.MathUtils.clamp(ball.position.x, Math.min(...xs), Math.max(...xs)), 0, mid.z);
+      } else tvMid.copy(mid);
     }
     if (tvFollow && cor) {
       // ease while play runs; after a seek or moments jump snap, or the camera
       // lands on the previous shot and creeps to this one
-      if (sought || tvJump) tvTarget.copy(mid);
-      else tvTarget.lerp(mid, Math.min(dt * 3, 1));
+      if (sought || tvJump) tvTarget.copy(tvMid);
+      else tvTarget.lerp(tvMid, Math.min(dt * 3, 1));
 
-      const fwd = mid.clone().sub(camera.position).normalize();
+      const fwd = tvMid.clone().sub(camera.position).normalize();
       const right = new THREE.Vector3().crossVectors(fwd, camera.up).normalize();
       const up = new THREE.Vector3().crossVectors(right, fwd);
       let tan = 0.02;
@@ -368,8 +377,8 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
         const v = c.clone().sub(camera.position);
         const dep = v.dot(fwd);
         if (dep <= 0.01) continue;
-        tan = Math.max(tan, Math.abs(v.dot(up)) / dep,
-                            Math.abs(v.dot(right)) / dep / camera.aspect);
+        tan = Math.max(tan, Math.abs(v.dot(up)) / dep);
+        if (camera.aspect >= NARROW) tan = Math.max(tan, Math.abs(v.dot(right)) / dep / camera.aspect);
       }
       const want = THREE.MathUtils.clamp(
         2 * Math.atan(tan * 1.06) * 180 / Math.PI, 6, 70);   // 6% margin
@@ -395,5 +404,8 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
     tickHeli(dt, sought, heliOn, mid, pick && pick.rig.visible ? pick.rig.position : null);
   }
 
-  return { applyPan, tickSnap, clampAbovePitch, recenterCamera, tickFollow };
+  // the picture changed shape: tv frames it anew at once
+  const cutCamera = () => { tvJump = true; };
+
+  return { applyPan, tickSnap, clampAbovePitch, recenterCamera, tickFollow, cutCamera };
 }

@@ -9,12 +9,13 @@ const clockText = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}
 // ---- jump-to-moment list: goals, shots, corners, free kicks ----
 // A goal is the possession whose shot carries the goal flag (the whole
 // build-up chain carries it; only the strike itself earns the ⚽).
-// Returns { goal, shot, corner, fk }, each a seq-sorted [{seq, label, pre?}].
+// Returns { goal, shot, corner, fk }, each a seq-sorted [{seq, label, pre?, end?}];
+// end: where a shot's possession ends, for a clip of the whole of it.
 export async function listMoments({ conn, match, roster, teamTag }) {
   const jr = await conn.query(`
     WITH fr AS (SELECT DISTINCT frame_id, seq FROM 'frames.parquet'),
          ev AS (
-           SELECT event_no, frame_start, clock_s, player_id, team_id, end_type, goal,
+           SELECT event_no, frame_start, frame_end, clock_s, player_id, team_id, end_type, goal,
                   restart_before, restart_before_against,
                   -- where the ball arrived, read along this team's direction of attack
                   attack_dir * x_start AS x_att,
@@ -37,7 +38,7 @@ export async function listMoments({ conn, match, roster, teamTag }) {
     // Long labels are fine: they only appear in the open dropdown.
     const team = teamName(r.team_id);
     if (r.end_type === 'shot')
-      moments[r.goal ? 'goal' : 'shot'].push({ seq,
+      moments[r.goal ? 'goal' : 'shot'].push({ seq, end: seq + Math.max(0, Number(r.frame_end ?? r.frame_start) - Number(r.frame_start)),
         label: `${r.goal ? '⚽ ' : ''}${mm}  ${teamTag(team)} — ${nameByPid.get(Number(r.player_id)) ?? ''}` });
     // set pieces carry extra pre-roll for the walk-up and wall/box setup.
     // restart_before is relative to the possession that FOLLOWS the restart:
