@@ -76,6 +76,19 @@ export function computeKits(homeShirt, awayShirt) {
            2: { shirt: awayShirt, gk: pickGK() } };
 }
 
+// ---------- club strips ----------
+// The feed gives one shirt colour, which cannot say stripes. A club listed
+// here wears its own strip at home instead, by the feed's team name, until a
+// swatch or ?home= changes the shirt. Away kits stay the feed's.
+//   shirt, stripe: the two shirt colours (graphics.js cuts the stripes: one
+//   down the middle, one under each arm, and the right sleeve)
+const BARCELONA = { shirt: '#17409f', stripe: '#97173a', shorts: '#17409f', sock: '#17409f', ink: '#f5f6f8', collar: '#97173a' };
+const STRIPS = { 'Barcelona': BARCELONA, 'FC Barcelona': BARCELONA };
+export function stripOf(match, team, shirt) {
+  if (team !== 1 || normHex(shirt) !== normHex(match.home_kit)) return null;
+  return STRIPS[match.home_name] ?? null;
+}
+
 // ---------- the kit texture ----------
 // Kit textures are painted onto the GRF kit atlas as horizontal bands
 // (fractions must match the atlas layout baked into the glbs). The sculpted
@@ -86,9 +99,10 @@ export function computeKits(homeShirt, awayShirt) {
 const kitTexCache = new Map();
 // Shirt numbers use the original GRF atlas UVs: shirt front = u<0.5, back =
 // u>0.5. Placement follows the GRF kit_template layout.
-export function kitTexture(shirt, shorts, sock, hands, number, ink = null) {
+export function kitTexture(shirt, shorts, sock, hands, number, ink = null, shortsTrim = null) {
   ink = ink || inkOn(shirt);
-  const key = `${shirt}|${shorts}|${sock}|${hands}|${number ?? ''}|${ink}`;
+  shortsTrim = shortsTrim || ink;
+  const key = `${shirt}|${shorts}|${sock}|${hands}|${number ?? ''}|${ink}|${shortsTrim}`;
   if (kitTexCache.has(key)) return kitTexCache.get(key);
   const W = 512, H = 512;
   const c = document.createElement('canvas');
@@ -104,10 +118,10 @@ export function kitTexture(shirt, shorts, sock, hands, number, ink = null) {
                                    Math.round((0.98 - 0.760) * H) + 1);
   g.fillStyle = '#14171c';
   g.fillRect(0, Math.round(0.98 * H), W, H - Math.round(0.98 * H));
-  // shorts trims in the ink colour: a stripe down each outer seam (the atlas
+  // shorts trims (in the ink colour unless given): a stripe down each outer seam (the atlas
   // unwraps each leg about its thigh, outer seams at u 0.625 and 0.375) and
   // a 1.5 cm hem band (v 0.40 at the waist, 0.56 at the hem, 2.5 px per cm)
-  g.fillStyle = ink;
+  g.fillStyle = shortsTrim;
   const sy = Math.round(0.397 * H), sh = Math.round((0.567 - 0.397) * H) + 1;
   for (const u of [0.375, 0.625])
     g.fillRect(Math.round((u - 0.0117) * W), sy, Math.round(0.0234 * W), sh);
