@@ -218,7 +218,7 @@ a[..., :3] = blur(a[..., :3] * keep + flat * (1 - keep), 3)
 
 # where two pieces of the atlas meet on the shirt (the sleeve and the body, the
 # wrap round the back) the folds do not line up: let them die away before the seam
-def seam_fade(near=5, far=16):
+def seam_fade(near=10, far=30):
     uvs, seen = low.data.uv_layers.active.data, {}
     mask = np.zeros((SIZE, SIZE), dtype=bool)
     for p in low.data.polygons:
@@ -243,6 +243,10 @@ def seam_fade(near=5, far=16):
     t = np.clip((d - near) / (far - near), 0, 1)
     return (t * t * (3 - 2 * t))[..., None]
 f = seam_fade()
+# the sleeves have a strip of the atlas 50 texels tall between them: too few for a fold,
+# which came out as hard lines along the armhole. They stay smooth
+rows = 1 - (np.arange(SIZE) + 0.5) / SIZE
+f = f * ((rows < 0.335) | (rows > 0.397))[:, None, None]
 # and over the nipples, where the cloth catches first: a crease that starts there reads
 # as one. (12 cm either side, 11.5 cm under the shoulder joint, standing)
 sy = json.loads(player['sv_J'])['left_shoulder'][2] - 0.115

@@ -566,8 +566,19 @@ const KIT_FRAG = /* glsl */`
     diffuseColor.rgb = mix(diffuseColor.rgb, uTrim, trim * uTrimOn);
   }
 `;
+// Where the sun only grazes a body, its facets shadow each other: diagonal
+// steps up the shirt along the edge of the shade. The shadow is looked up
+// from a point off the surface, and there it stands further off (2.5 cm in
+// full sun, 8 cm where the light turns away)
+export function softenTerminator(shader) {
+  const from = 'shadowWorldNormal * directionalLightShadows[ i ].shadowNormalBias';
+  shader.vertexShader = shader.vertexShader.replace('#include <shadowmap_vertex>',
+    THREE.ShaderChunk.shadowmap_vertex.replace(from, from + ` * ( 1.0 + 2.2 * smoothstep( 0.75, 0.15,
+      - dot( shadowWorldNormal, normalize( vec3( directionalShadowMatrix[ i ][0][2], directionalShadowMatrix[ i ][1][2], directionalShadowMatrix[ i ][2][2] ) ) ) ) )`));
+}
 export function patchKitMaterial(mat, uniforms) {
   mat.onBeforeCompile = shader => {
+    softenTerminator(shader);
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = 'attribute vec3 aBind; attribute vec2 aTrim;\nvarying vec3 vBind; varying vec2 vTrim; varying vec2 vKitUv;\n'
       + shader.vertexShader.replace('#include <uv_vertex>',

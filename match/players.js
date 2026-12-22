@@ -7,7 +7,7 @@
 // applyKits when the kits in use change.
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
-import { prepareBody, patchKitMaterial } from './graphics.js';
+import { prepareBody, patchKitMaterial, softenTerminator } from './graphics.js';
 import { inkOn, numberInk, kitTexture } from './kits.js';
 import foldsUrl from './assets/kit_folds.webp?url';
 import { ICON_TRACKED, ICON_POSITION, ICON_POSED, trackedTex, posedTex, guessTex,
@@ -246,6 +246,8 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
         patchKitMaterial(o.material, kitUniforms);
       } else if (name === 'skin') {
         o.material.roughness = 0.55;
+        o.material.onBeforeCompile = softenTerminator;
+        o.material.customProgramCacheKey = () => 'sv-skin';
       } else if (name === 'eye') {
         o.material.roughness = 0.08; o.material.metalness = 0;
         o.material.envMapIntensity = 1.4;      // the sky's catchlight
