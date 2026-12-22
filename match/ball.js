@@ -4,7 +4,7 @@
 // boot, head, chest or gloves at the instant of a scheduled touch, carried
 // in a thrower's hands from the walk-up to the release, and flown from the
 // boot into the net on a goal whose track never crossed the line. It spins
-// from its own displacement and drags a contact shadow under it.
+// from its own displacement and shades the grass under it.
 //
 // Four calls a frame, in the render loop's order: resizeBall() before the
 // tracking window is checked; trackBall(ctx) once it is; goalGlueWindow(ctx)
@@ -12,16 +12,18 @@
 // anchors on him); placeBall(ctx, span) after the pose, since it reads the
 // bones where the pose put them.
 import * as THREE from 'three';
+import { patchBall } from './graphics.js';
 import { ACTION_CLIPS, CONTACT_POINT } from './clips.js';
 
 // createBall({ ballGlb, scene, camera, players, effects, toWorld, NSLOTS,
-//              allThrows, allActions, goalGlues, THROW_CARRY, THROW_PRE })
+//              allThrows, allActions, goalGlues, THROW_CARRY, THROW_PRE, groundShade })
 //   -> { ball, resizeBall, trackBall, goalGlueWindow, placeBall }
+// groundShade: the ground's uBall, the ball's place and radius for the shade under it;
 // allThrows / allActions: the schedule's throw-ins and actions, seq-sorted;
 // ctx is the render loop's per-frame context (dt, frame, f0, i0, i1, k,
 // win, at, RAW, poseNow, sought, cutNow).
 export function createBall({ ballGlb, scene, camera, players, effects, toWorld, NSLOTS,
-                             allThrows, allHolds = [], allActions, goalGlues, THROW_CARRY, THROW_PRE }) {
+                             allThrows, allHolds = [], allActions, goalGlues, THROW_CARRY, THROW_PRE, groundShade }) {
   const ball = ballGlb.scene;
   // a size 5 (22 cm, centre-pivot GLB) is a few pixels at pitch zoom, so the
   // ball is drawn larger — by the frame loop, only as far as its picture
@@ -46,17 +48,15 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
     bone.getWorldQuaternion(contactQ);
     return out.addScaledVector(contactUp.set(0, 0, -1).applyQuaternion(contactQ), FOREARM);
   }
-  ball.traverse(o => { if (o.isMesh) { o.castShadow = true; o.material.roughness = 0.45; } });
+  ball.traverse(o => {
+    if (!o.isMesh) return;
+    o.castShadow = o.receiveShadow = true; o.material.roughness = 0.42; patchBall(o.material);
+    // the model's faces are wound inside out: what was drawn was the far wall
+    // seen from within, its reflections upside down
+    const ix = o.geometry.index;
+    for (let i = 0; i < ix.count; i += 3) { const b = ix.getX(i + 1); ix.setX(i + 1, ix.getX(i + 2)); ix.setX(i + 2, b); }
+  });
   scene.add(ball);
-  // the sun casts the real shadow; this blob is the contact darkening under
-  // a grounded ball, which a shadow map this coarse cannot resolve
-  const ballShadow = new THREE.Mesh(
-    new THREE.CircleGeometry(0.35, 24),
-    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.22,
-                                  toneMapped: false }));
-  ballShadow.rotation.x = -Math.PI / 2;
-  ballShadow.position.y = 0.02;
-  scene.add(ballShadow);
   const ballTarget = new THREE.Vector3();
 
   const ballAxis = new THREE.Vector3(), ballSpin = new THREE.Quaternion();
@@ -66,7 +66,6 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
   const contactQ = new THREE.Quaternion();   // scratch for bone-anchored contacts
   let throwGlue = null;   // {x, z} while a thrower winds up — ball sits in their hands
   let goalGlueOn = null;  // goal-glue window active last frame (entry/exit = arc + snap)
-  let shadowBase = 1;      // the shadow disc was cut for the 1.6× ball
   let glueEv = null;       // this frame's throw-in, while the ball rides in the thrower's hands
   let gg = null;           // this frame's goal-line glue window
 
@@ -82,7 +81,6 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
       ball.scale.setScalar(ballScale);
       BALL_R = 0.11 * ballScale;
     }
-    shadowBase = ballScale / 1.6;   // the shadow disc was cut for the 1.6× ball
   }
 
   // the tracked ball, eased toward its position this frame (snapped across
@@ -111,12 +109,15 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
     const b0 = at(i0, 0), b1 = at(i1, 0);
     if (!glueEv && !isNaN(b0.x)) {
       const w0 = toWorld(b0.x, b0.y), w1 = toWorld(isNaN(b1.x) ? b0.x : b1.x, isNaN(b1.x) ? b0.y : b1.y);
-      const h0 = Math.max(win.ballZ[i0], 0), h1 = Math.max(win.ballZ[i1], 0);
+      // a height of exactly 0 is the parser's filler for one that was not
+      // recorded (z is the ball's centre): on the turf, in raw too
+      const hAt = i => RAW ? win.ballZ[i] || BALL_R : Math.max(win.ballZ[i], 0);
+      const h0 = hAt(i0), h1 = hAt(i1);
       // ease toward the tracked position: raw 10 fps noise makes a resting
       // ball visibly hop. Tracked z is the centre height; never let the
-      // (enlarged) ball sink into the turf
+      // (enlarged) ball sink into the turf. Raw does neither
       ballTarget.set(w0.x + (w1.x - w0.x) * k,
-                     Math.max(h0 + (h1 - h0) * k, BALL_R),
+                     RAW ? h0 + (h1 - h0) * k : Math.max(h0 + (h1 - h0) * k, BALL_R),
                      w0.z + (w1.z - w0.z) * k);
       if (cutNow) {
         // the arc shows where the ball went across a stoppage cut — but not
@@ -124,13 +125,8 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
         // kickoff-taker's boots and read as a touch), and not after a seek
         if (!goalGlueOn && !sought) effects.showTrace(ball.position.clone(), ballTarget.clone());
         ball.position.copy(ballTarget);                 // no swoosh across a cut
-      } else ball.position.lerp(ballTarget, Math.min(dt * 10, 1));
-      ballShadow.position.x = ball.position.x;
-      ballShadow.position.z = ball.position.z;
-      // shadow softens and spreads as the ball rises
-      const h = ball.position.y;
-      ballShadow.material.opacity = Math.max(0.05, 0.22 - h * 0.03);
-      ballShadow.scale.setScalar(shadowBase * (1 + h * 0.06));
+      } else if (RAW) ball.position.copy(ballTarget);
+      else ball.position.lerp(ballTarget, Math.min(dt * 10, 1));
     }
   }
 
@@ -297,11 +293,6 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
             ball.position.y = ball.position.y * cap + BALL_R * (1 - cap);
           }
         }
-        ballShadow.position.x = ball.position.x;
-        ballShadow.position.z = ball.position.z;
-        const bh = ball.position.y;
-        ballShadow.material.opacity = Math.max(0.05, 0.22 - bh * 0.03);
-        ballShadow.scale.setScalar(shadowBase * (1 + bh * 0.06));
       }
     }
     if (!leashHeld) leashD = Infinity;   // next capture starts fresh from wherever the ball is
@@ -376,8 +367,6 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
     }
     if (throwGlue) {
       ball.position.set(throwGlue.x, throwGlue.y, throwGlue.z);
-      ballShadow.position.x = ball.position.x;
-      ballShadow.position.z = ball.position.z;
     }
 
     // goal-line glue: the scored ball flies from the boot into the net and
@@ -411,10 +400,6 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
           ball.position.set(sx + (gg.rx - sx) * u,
                             Math.max(sy + (0.22 - sy) * u, BALL_R),
                             sz + (gg.rz - sz) * u);
-          ballShadow.position.x = ball.position.x;
-          ballShadow.position.z = ball.position.z;
-          ballShadow.material.opacity = 0.22;
-          ballShadow.scale.setScalar(shadowBase);
         }
       } else if (goalGlueOn) {
         // window over: hand back to the track with a silent snap — an arc
@@ -440,6 +425,9 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
       }
     }
     ballPrev.copy(ball.position);
+    // the ground and its blades darken under it: contact shade a shadow map
+    // this coarse cannot resolve (graphics.js)
+    groundShade.set(ball.position.x, ball.position.y, ball.position.z, BALL_R);
     return leashSlot;
   }
 

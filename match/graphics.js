@@ -242,7 +242,13 @@ export function makeEnvironment(renderer, skyMesh) {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
   envScene.add(skyMesh.clone());
+  // seen from the players the ground is sunlit turf, far brighter than the
+  // dome's own lower half: without its bounce, thighs, chins and the
+  // undersides of arms go nearly black
+  const ground = skyMesh.material.uniforms.uGround.value, own = ground.clone();
+  ground.setRGB(0.30, 0.34, 0.17);
   const rt = pmrem.fromScene(envScene, 0.02, 1, 5000);
+  ground.copy(own);
   pmrem.dispose();
   return rt.texture;
 }
@@ -261,18 +267,39 @@ const GROUND_FRAG = /* glsl */`
     float mottle = texture2D(uNoise, P * 0.009 + 0.3).r;
     float mottle2 = texture2D(uNoise, P * 0.06 + 0.7).g;
     float inPitch = step(ax, uHalfL + 2.5) * step(az, uHalfW + 2.5);
-    float band = floor((P.x + uHalfL) / uStripeW);
-    float parity = mod(band, 2.0) * 2.0 - 1.0;
+    // the mower's edges wander a few cm and blur where the bent blades mix
+    float across = (P.x + uHalfL) / uStripeW + (mottle2 - 0.5) * 0.05;
+    float tri = abs(fract(across * 0.5 + 0.25) - 0.5) * 4.0 - 1.0;      // -1..1, zero on the edges
+    float parity = clamp(tri * uStripeW / 0.35, -1.0, 1.0);
+    // and it crosses the pitch as well, more faintly
+    float cross_ = clamp((abs(fract(P.y / (2.0 * uStripeW)) - 0.5) * 4.0 - 1.0) * uStripeW / 0.35, -1.0, 1.0);
     vec3 V = normalize(cameraPosition - vWorldPos3);
     float lean = parity * clamp(V.z * 1.6, -1.0, 1.0);
-    float stripe = 1.0 + inPitch * (0.045 * parity + 0.075 * lean);
+    float stripe = 1.0 + inPitch * (0.068 * parity + 0.110 * lean + 0.022 * cross_);
     vec3 grass = uTint * stripe * (1.0 + (mottle - 0.5) * 0.22 + (mottle2 - 0.5) * 0.10);
+    // no lawn is one green: drier and lusher drifts metres across, and fine flecks
+    float drift = texture2D(uNoise, P * 0.021 + 0.11).g * 0.6 + texture2D(uNoise, P.yx * 0.11 + 0.5).r * 0.4;
+    grass *= mix(vec3(0.90, 0.97, 0.92), vec3(1.13, 1.04, 0.94), smoothstep(0.25, 0.75, drift));
+    grass *= 0.94 + 0.12 * texture2D(uNoise, P * 0.9).b;
     grass = mix(grass * vec3(1.06, 1.0, 0.82), grass, inPitch);
     // worn turf: goalmouths and the centre
     float wear = exp(-(pow(max(ax - uHalfL + 4.5, 0.0), 2.0) * 0.08 + P.y * P.y * 0.012))
                + 0.35 * exp(-dot(P, P) * 0.012);
     grass = mix(grass, grass * vec3(1.18, 1.02, 0.70), clamp(wear, 0.0, 1.0) * (0.35 + 0.4 * mottle2));
     diffuseColor.rgb *= grass;
+    // paving round the outside of the stands, when there are stands
+    // (stadium.js sets uPaved: half length, half width, corner radius, the
+    // outer wall's offset)
+    if (uPaved.w > 0.0) {
+      float d = sdBox(P, uPaved.xy - uPaved.z) - uPaved.z - uPaved.w;
+      float paved = smoothstep(-1.0, 0.0, d) * (1.0 - smoothstep(17.6, 18.0, d));
+      vec2 g = abs(fract(P / 3.0) - 0.5), gw = fwidth(P / 3.0);
+      float joint = max(smoothstep(0.49 - gw.x, 0.49, g.x), smoothstep(0.49 - gw.y, 0.49, g.y))
+                  * clamp(1.0 - max(gw.x, gw.y) * 6.0, 0.0, 1.0);
+      // the wall grounds itself with a soft shadow at its foot
+      vec3 slab = vec3(0.30, 0.295, 0.28) * (0.9 + 0.3 * mottle2) * (1.0 - 0.3 * joint) * (1.0 - 0.45 * exp(-max(d, 0.0) * 0.6));
+      diffuseColor.rgb = mix(diffuseColor.rgb, slab, paved);
+    }
     // markings
     float lw = 0.12;
     vec2 Q = vec2(uHalfL - ax, P.y);   // from the nearer goal line inward
@@ -289,9 +316,39 @@ const GROUND_FRAG = /* glsl */`
     float fw = fwidth(sd) * 0.8 + 1e-4;
     float line = 1.0 - smoothstep(lw * 0.5 - fw, lw * 0.5 + fw, sd);
     float lum = dot(sampledDiffuseColor.rgb, vec3(0.33));
-    diffuseColor.rgb = mix(diffuseColor.rgb, uLine * (0.72 + 0.6 * lum), line * 0.94);
+    diffuseColor.rgb = mix(diffuseColor.rgb, uLine * (0.88 + 0.6 * lum), line * 0.96);
+    // the sky the ball hides from this spot: all of it where it rests, and
+    // less with the square of its height as it rises
+    vec3 toBall = uBall.xyz - vec3(vWorldPos3.x, 0.0, vWorldPos3.z);
+    float far = max(length(toBall), 1e-3);
+    diffuseColor.rgb *= 1.0 - 0.62 * min(1.0, uBall.w * uBall.w * toBall.y / (far * far * far));
   }
 `;
+// the ground's colours and markings on a standard material (the turf's
+// standing blades, turf.js, run it too)
+export function patchGround(shader, uniforms) {
+  Object.assign(shader.uniforms, uniforms);
+  shader.vertexShader = 'varying vec3 vWorldPos3;\n' + shader.vertexShader.replace(
+    '#include <fog_vertex>',
+    '#include <fog_vertex>\n  vWorldPos3 = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+  shader.fragmentShader = `
+uniform float uHalfL, uHalfW, uStripeW;
+uniform sampler2D uNoise;
+uniform vec3 uTint, uLine;
+uniform vec4 uPaved, uBall;
+varying vec3 vWorldPos3;
+float sdBox(vec2 p, vec2 b) {
+  vec2 q = abs(p) - b;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+}
+` + shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n' + GROUND_FRAG);
+  // the haze's pale blue is right across the pitch, but at the skyline it
+  // drew a white seam under the trees: far ground fades to their colour
+  shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>', `
+  float haze = 1.0 - exp(-fogDensity * fogDensity * vFogDepth * vFogDepth);
+  vec3 hazeCol = mix(fogColor, vec3(0.47, 0.54, 0.52), smoothstep(150.0, 900.0, vFogDepth));
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, hazeCol, haze);`);
+}
 export function makeGround({ halfL, halfW, grass, noise, size = 4000 }) {
   const geo = new THREE.PlaneGeometry(size, size, 1, 1);
   geo.rotateX(-Math.PI / 2);
@@ -307,25 +364,12 @@ export function makeGround({ halfL, halfW, grass, noise, size = 4000 }) {
     uHalfL: { value: halfL }, uHalfW: { value: halfW },
     uStripeW: { value: 2 * halfL / 18 },
     uNoise: { value: noise },
-    uTint: { value: new THREE.Color(1.0, 1.0, 1.0) },
+    uPaved: { value: new THREE.Vector4(0, 0, 0, 0) },   // (w defaults to 1)
+    uBall: { value: new THREE.Vector4(0, 1, 0, 0) },    // the ball's centre and radius (ball.js)
+    uTint: { value: new THREE.Color(1.28, 1.16, 1.0) },
     uLine: { value: new THREE.Color(0.95, 0.95, 0.93) },
   };
-  mat.onBeforeCompile = shader => {
-    Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = 'varying vec3 vWorldPos3;\n' + shader.vertexShader.replace(
-      '#include <fog_vertex>',
-      '#include <fog_vertex>\n  vWorldPos3 = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-    shader.fragmentShader = `
-uniform float uHalfL, uHalfW, uStripeW;
-uniform sampler2D uNoise;
-uniform vec3 uTint, uLine;
-varying vec3 vWorldPos3;
-float sdBox(vec2 p, vec2 b) {
-  vec2 q = abs(p) - b;
-  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
-}
-` + shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n' + GROUND_FRAG);
-  };
+  mat.onBeforeCompile = shader => patchGround(shader, uniforms);
   mat.customProgramCacheKey = () => 'sv-ground';
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
@@ -528,8 +572,19 @@ const KIT_FRAG = /* glsl */`
     diffuseColor.rgb = mix(diffuseColor.rgb, uTrim, trim * uTrimOn);
   }
 `;
+// Where the sun only grazes a body, its facets shadow each other: diagonal
+// steps up the shirt along the edge of the shade. The shadow is looked up
+// from a point off the surface, and there it stands further off (2.5 cm in
+// full sun, 8 cm where the light turns away)
+export function softenTerminator(shader) {
+  const from = 'shadowWorldNormal * directionalLightShadows[ i ].shadowNormalBias';
+  shader.vertexShader = shader.vertexShader.replace('#include <shadowmap_vertex>',
+    THREE.ShaderChunk.shadowmap_vertex.replace(from, from + ` * ( 1.0 + 2.2 * smoothstep( 0.75, 0.15,
+      - dot( shadowWorldNormal, normalize( vec3( directionalShadowMatrix[ i ][0][2], directionalShadowMatrix[ i ][1][2], directionalShadowMatrix[ i ][2][2] ) ) ) ) )`));
+}
 export function patchKitMaterial(mat, uniforms) {
   mat.onBeforeCompile = shader => {
+    softenTerminator(shader);
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = 'attribute vec3 aBind; attribute vec2 aTrim;\nvarying vec3 vBind; varying vec2 vTrim; varying vec2 vKitUv;\n'
       + shader.vertexShader.replace('#include <uv_vertex>',
@@ -538,6 +593,75 @@ export function patchKitMaterial(mat, uniforms) {
       + shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n' + KIT_FRAG);
   };
   mat.customProgramCacheKey = () => 'sv-kit';
+}
+
+// ---------- the ball ----------
+// The model is a plain sphere with a football printed on it. Its pattern is
+// the standard one, 12 pentagons and 20 hexagons square to the model's axes,
+// so the seams are worked out here from the direction of each point: sharp at
+// any zoom, with grooves and puffed panels for the light to catch. From afar,
+// where a seam is thinner than a pixel, the print takes over
+const BALL_HEAD = /* glsl */`
+varying vec3 vBallDir, vBallWorld;
+uniform mat3 normalMatrix;
+const float GR = 1.6180340;
+vec3 best1, best2; float s1, s2;
+void panel(vec3 d, vec3 c) {
+  float s = dot(d, c);
+  if (s > s1) { s2 = s1; best2 = best1; s1 = s; best1 = c; }
+  else if (s > s2) { s2 = s; best2 = c; }
+}
+// a panel's centre over its distance from the ball's middle: the greatest
+// dot product is the panel a point lies on, and equal ones are a seam
+void panels(vec3 d) {
+  s1 = s2 = -9.0; best1 = best2 = vec3(0.0);
+  const float P = 0.5257311 / 2.32744, H = 0.3568221 / 2.26728, C = 0.5773503 / 2.26728;
+  for (int i = 0; i < 4; i++) {
+    float a = (i & 1) == 0 ? 1.0 : -1.0, b = (i & 2) == 0 ? 1.0 : -1.0;
+    panel(d, vec3(0.0, a, b * GR) * P); panel(d, vec3(a, b * GR, 0.0) * P); panel(d, vec3(b * GR, 0.0, a) * P);
+    vec2 h = vec2(a, b * GR * GR) * H;
+    panel(d, vec3(h.x, 0.0, h.y)); panel(d, vec3(0.0, h.y, h.x)); panel(d, vec3(h.y, h.x, 0.0));
+    panel(d, vec3(a, b, 1.0) * C); panel(d, vec3(a, b, -1.0) * C);
+  }
+}
+float grain(vec3 p) {
+  vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  #define GH(o) fract(sin(dot(i + o, vec3(127.1, 311.7, 74.7))) * 43758.5453)
+  return mix(mix(mix(GH(vec3(0,0,0)), GH(vec3(1,0,0)), f.x), mix(GH(vec3(0,1,0)), GH(vec3(1,1,0)), f.x), f.y),
+             mix(mix(GH(vec3(0,0,1)), GH(vec3(1,0,1)), f.x), mix(GH(vec3(0,1,1)), GH(vec3(1,1,1)), f.x), f.y), f.z);
+}
+`;
+export function patchBall(mat) {
+  mat.onBeforeCompile = shader => {
+    softenTerminator(shader);
+    shader.vertexShader = 'varying vec3 vBallDir, vBallWorld;\n' + shader.vertexShader.replace('#include <fog_vertex>',
+      '#include <fog_vertex>\n  vBallDir = position; vBallWorld = (modelMatrix * vec4(position, 1.0)).xyz;');
+    shader.fragmentShader = BALL_HEAD + shader.fragmentShader
+      .replace('#include <map_fragment>', `#include <map_fragment>
+  vec3 bd = normalize(vBallDir);
+  panels(bd);
+  vec3 across = best1 - best2;
+  float seam = (s1 - s2) / length(across);                      // to the nearest seam, in ball radii
+  float px = length(fwidth(bd)) * 0.7, near = 1.0 - smoothstep(0.03, 0.08, px);
+  bool black = dot(best1, best1) < 0.19;
+  float line = 1.0 - smoothstep(0.010 - px * 0.5, 0.020 + px * 0.5, seam);
+  vec3 skin = (black ? vec3(0.012) : vec3(0.86, 0.86, 0.84)) * (1.0 - 0.22 * exp(-seam / 0.035));
+  diffuseColor.rgb = mix(diffuseColor.rgb, mix(skin, vec3(0.035), line), near);
+  // the turf under it hides the sky from its underside
+  diffuseColor.rgb *= mix(0.5, 1.0, smoothstep(0.0, 0.11, vBallWorld.y));`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+  {
+    vec3 up = normalize(across - bd * dot(across, bd));           // uphill, away from the seam
+    float x = seam / 0.024;
+    float slope = 0.9 * x * exp(-x * x) + 0.20 * exp(-seam / 0.09);
+    const float G = 95.0; const vec2 e = vec2(0.35, 0.0);
+    float g0 = grain(bd * G);
+    vec3 rough = vec3(grain(bd * G + e.xyy), grain(bd * G + e.yxy), grain(bd * G + e.yyx)) - g0;
+    vec3 nb = bd - up * slope * near - rough * 0.16 * (1.0 - smoothstep(0.003, 0.009, px));
+    normal = normalize(normalMatrix * nb);
+  }`);
+  };
+  mat.customProgramCacheKey = () => 'sv-ball';
 }
 
 // ---------- shadows ----------
@@ -562,7 +686,8 @@ export function fitShadow(light, box, margin = 2) {
 
 // ---------- resolution governor ----------
 // Start at the device's pixel ratio (capped) and step down while the frame
-// rate stays low; never back up, so it cannot oscillate.
+// rate stays low; never back up, so it cannot oscillate. shed(), when set, is
+// asked first: true if it could switch some extra off instead.
 export class ResolutionGovernor {
   constructor(renderer, { max = Math.min(devicePixelRatio || 1, 2), min = 1, onChange = null } = {}) {
     this.renderer = renderer; this.dpr = max; this.min = min; this.onChange = onChange;
@@ -576,6 +701,7 @@ export class ResolutionGovernor {
     if (this.acc < 3) return;
     const fps = this.n / this.acc;
     this.acc = 0; this.n = 0;
+    if (fps < 45 && this.shed?.()) return;
     if (fps < 45 && this.dpr > this.min) {
       this.dpr = Math.max(this.min, Math.round((this.dpr - 0.25) * 100) / 100);
       this.renderer.setPixelRatio(this.dpr);

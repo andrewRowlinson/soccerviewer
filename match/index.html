@@ -16,11 +16,11 @@
                  background: linear-gradient(rgba(8,12,18,.55), rgba(8,12,18,0)); }
   #clock { font-size: 22px; font-weight: 700; }
   #status { color: #8ab; }
-  #bar { position: fixed; bottom: 0; left: 0; right: 0; display: flex; gap: 10px;
+  #bar { position: fixed; bottom: 0; left: 0; right: 0; display: flex; flex-wrap: wrap; gap: 6px 10px;
          align-items: center; padding: 10px 14px; background: #0009; }
-  #scrub { flex: 1; }
+  #scrub { flex: 1; min-width: 120px; }
   .step { padding: 4px 8px; color: #8ab; user-select: none; touch-action: none; }
-  #rawlbl, #nameslbl, #camlbl { color: #8ab; white-space: nowrap; cursor: pointer; user-select: none; }
+  #bar label { color: #8ab; white-space: nowrap; cursor: pointer; user-select: none; }
   button, select { font: inherit; background: #2e3540; color: #eee;
                    border: 1px solid #4a5260; border-radius: 6px; padding: 4px 12px; cursor: pointer; }
   #jump { max-width: 13em; }
@@ -86,8 +86,9 @@
   <div><span style="filter:grayscale(1)">🚁</span> <span class="k">overhead plan that scrolls to follow the play, leading the way the broadcast looked — click again to swap ends; zoom freely, pan to let go</span> ·
        <b>tv</b> <span class="k">broadcast angle</span></div>
   <div><b>moments</b> <span class="k">jump to goals, shots &amp; set pieces</span></div>
-  <div><b>raw</b> <span class="k">tracked data verbatim — no ball leash, kicks may miss</span></div>
+  <div><b>raw</b> <span class="k">the feed as recorded, nothing smoothed or moved — kicks may miss, feet may sink; tick <b>pose</b> for its exact joints</span></div>
   <div><b>names</b> <span class="k">label every player; hovering a player names them too</span></div>
+  <div><b>stadium</b> <span class="k">the stands around the pitch — scenery, not data</span></div>
   <div id="helpGaze" style="display:none"><b>player…</b> <span class="k">with body pose: pick a player there or click one on the pitch, and the pitch shades by what they can see — clear within 30° of the head's line, its pitch held within 15° of level (detail), a lighter shade to the edge of vision at 90°, dark out of view — while the others carry how long since this player last had them in view (within 90° of the head's line): <b>● now</b> in clear sight · <b>◐ now</b> at the edge of vision · a bare time out of view · <b>—</b> not in view in the last 30 s · <b>?</b> no head data; the colour ages with the number. The chip at the top names them and its arrow points the way their team attacks (up the 🚁 plan, which turns for them; through their eyes, down means behind). <kbd>Esc</kbd>, a second click on the player or the menu's top entry lets go</span><br>
        <span style="filter:grayscale(1)">🧍</span> <span class="k">through their eyes: sharp over the middle, a little soft toward the edge, in colour to the limit of the field, black beyond · <kbd>Esc</kbd>, 🚁 or <b>tv</b> to leave</span></div>
   <div id="helpIcons"><span style="color:#00F5D4">▼</span> <span class="k">camera saw them</span> ·
@@ -106,7 +107,7 @@
   <select id="jump" hidden><option value="">moments…</option></select>
   <select id="who" hidden title="pick a player (body pose): their field of view shades the pitch, and the others carry how long since this player last had them in view"><option value="">player…</option></select>
   <input id="scrub" type="range" min="0" value="0" step="1">
-  <label id="rawlbl" title="tracked data verbatim — no ball leash / feet pinning">
+  <label id="rawlbl" title="the feed as recorded — nothing smoothed, moved or set on the turf">
     <input id="raw" type="checkbox"> raw</label>
   <label id="nameslbl" title="name labels above every player">
     <input id="names" type="checkbox"> names</label>
@@ -114,6 +115,8 @@
     <input id="cam" type="checkbox"> camera</label>
   <label id="poselbl" style="display:none" title="spheres at the joints the pose file gives — hands, feet, pelvis, head… — the ones driving the bones">
     <input id="pose" type="checkbox"> pose</label>
+  <label id="stadiumlbl" title="the stands, boards and corner flags — scenery, not data">
+    <input id="stadium" type="checkbox" checked> stadium</label>
 </div>
 <div id="views">
   <button id="homeBtn" title="all matches — back to the landing page">⌂</button>
@@ -132,6 +135,8 @@
 //   events.js     what each player does at each event (moments.js: the
 //                 moments menu and the running score)
 //   tracking.js   the tracked positions, in windows ahead of the playhead
+//   collisions.js hands and forearms kept out of the body, boots out of the turf
+//   turf.js       standing grass near the camera
 //   scene.js      the stadium: scene, camera, renderer, controls
 //   players.js    the one body, then the 22 players (kits.js, markers.js)
 //   clips.js      the animation clips and the timing of each action
@@ -162,6 +167,9 @@ import { createPitch } from './pitch.js';
 import { loadEvents, emptyEvents } from './events.js';
 import { createTracking } from './tracking.js';
 import { createScene } from './scene.js';
+import { createStadium } from './stadium.js';
+import { createArmCollisions, createFootCollisions } from './collisions.js';
+import { createTurf } from './turf.js';
 import { createEffects } from './effects.js';
 import { createUI } from './ui.js';
 import { loadClips, timeActions, throwTiming } from './clips.js';
@@ -280,8 +288,19 @@ const tracking = createTracking({ conn, N, NSLOTS, slotByPid, FPS,
   onBusy: busy => { status.textContent = busy ? '⏳' : ''; } });
 
 // ---------- 5. the stadium (scene.js): scene, camera, renderer, controls, open air ----------
-const { scene, camera, renderer, governor, controls, sky } =
+const { scene, camera, renderer, governor, controls, sky, ground, sunDir } =
   createScene({ dpr: PARAMS.get('dpr'), pitch });
+// the stands, boards and corner flags (stadium.js); the checkbox, or
+// ?stadium=0, leaves the pitch in open country
+const stadium = createStadium({ scene, pitch, sunDir, ground,
+  names: { home: match.home_name || 'home', away: match.away_name || 'away' } });
+stadium.setKits(ui.kits);
+const stadiumBox = document.getElementById('stadium');
+stadiumBox.checked = PARAMS.get('stadium') !== '0';
+stadiumBox.onchange = () => stadium.setVisible(stadiumBox.checked);
+stadiumBox.onchange();
+const turf = createTurf({ scene, ground, pitch });   // standing blades near the camera (turf.js)
+governor.shed = () => turf.shed();   // the first thing to go on a slow machine
 const hooks = [];   // per-frame extensions, called after the ball logic, before the render
 let gaze = null;    // what a player can see (gaze.js), once a pose file is open
 window.__viewer = { scene, camera, controls, renderer, throwsBySlot, slotByPid,
@@ -289,6 +308,7 @@ window.__viewer = { scene, camera, controls, renderer, throwsBySlot, slotByPid,
 // animation-state probe: __viewer.probe(playerId) — what is this rig doing
 // RIGHT NOW (clip, playback rate, smoothed pace, active one-shot)? Fill in
 // players/frame getters where they exist; wired fully once players build.
+window.__viewer.grass = turf;
 window.__viewer.probe = pid => {
   const v = window.__viewer;
   const slot = v.slotByPid.get(pid);
@@ -412,7 +432,11 @@ window.__viewer.players = players;
 }
 
 // the kit swatches and the hover tooltip need the players (ui.js)
-ui.bindPlayers({ players, camera, canvas: renderer.domElement, applyKits });
+ui.bindPlayers({ players, camera, canvas: renderer.domElement,
+                 applyKits: () => { applyKits(); stadium.setKits(ui.kits); } });
+
+const arms = window.__viewer.arms = createArmCollisions(players);
+const feet = window.__viewer.feet = createFootCollisions(players, restBones);
 
 // ---------- 8. the ball, the camera and the animator (ball.js, camera.js, animate.js) ----------
 // the ball (ball.js): drawn larger than life at pitch zoom, eased along its
@@ -420,7 +444,8 @@ ui.bindPlayers({ players, camera, canvas: renderer.domElement, applyKits });
 // into the net on a goal the track lost
 const { ball, resizeBall, trackBall, goalGlueWindow, placeBall } = createBall({
   ballGlb, scene, camera, players, effects, toWorld, NSLOTS,
-  allThrows, allHolds, allActions, goalGlues, THROW_CARRY, THROW_PRE });
+  allThrows, allHolds, allActions, goalGlues, THROW_CARRY, THROW_PRE,
+  groundShade: ground.userData.uniforms.uBall.value });
 window.__viewer.ball = ball;
 
 // how the viewing camera moves (camera.js): W A S D, the view snaps, tv
@@ -453,6 +478,7 @@ trace('window 0 ready: ' + win0.start + '..' + win0.end);
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);  // hidden-tab gaps must not teleport time
   sky.update(dt);
+  stadium.update(dt);
   if (!gaze?.eyeOn) governor.tick(dt);   // (the eye view's frames are its own affair: it steps its faces down itself)
   if (!gaze?.eyeOn) applyPan(dt);   // (through a player's eyes the camera is his)
   tickSnap(dt);
@@ -492,6 +518,7 @@ renderer.setAnimationLoop(() => {
   // the per-frame context the modules read, built once
   const ctx = { dt, tlRate, frame, f0, i0, i1, k, win, at, RAW, poseNow, sought, cutNow };
   trackBall(ctx);   // the tracked ball, eased — unless a thrower holds it (ball.js)
+  arms.restore(); feet.restore();
   for (const pl of players) animatePlayer(pl, ctx);   // each player's body this frame (animate.js)
 
   const gg = goalGlueWindow(ctx);   // the goal-line glue's window (ball.js), before the pose
@@ -501,8 +528,10 @@ renderer.setAnimationLoop(() => {
   // then find the striking part, the wrists and the palms where the data
   // put them, not where the clip had them
   const fid = win.frameIds[i0] + (win.frameIds[i1] - win.frameIds[i0]) * k;
-  const hookCtx = { dt, frameId: fid, playing: ui.playing, speed: ui.speed, players, slotByPid, scene };
+  const hookCtx = { dt, frameId: fid, playing: ui.playing, speed: ui.speed, players, slotByPid, scene, raw: RAW };
   if (poseNow) poseNow.apply(hookCtx);
+  if (!RAW) feet.clear();   // no boot under the turf, whatever mix of clip and pose the body is (collisions.js); raw leaves it
+  arms.clear(!RAW, sought || cutNow ? 0 : dt);   // hands and forearms out of the body (collisions.js); raw leaves them where the data has them
 
   // ---- who is on the ball: the possession span this frame ----
   let span = null;
@@ -545,6 +574,9 @@ renderer.setAnimationLoop(() => {
 
   controls.update();
   clampAbovePitch();
+  // no blades where they would stand up through the shading on the turf, nor in the eye view's six-way picture
+  turf.setVisible(!gaze?.slot && !ui.cam);
+  turf.update(camera);
   if (!(gaze && gaze.render())) renderer.render(scene, camera);   // the eye view draws its own picture
 });
 

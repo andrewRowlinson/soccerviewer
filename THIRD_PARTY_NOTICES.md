@@ -49,6 +49,9 @@ published from: Sweden.
 https://creativecommons.org/publicdomain/zero/1.0/
 ```
 
+`kit_folds.webp` is a cloth simulation over this body's kit, made for
+soccerviewer by the script in `scripts/blender/`.
+
 The football boot model in `player.glb` is original work for soccerviewer.
 The modifications made for soccerviewer (fitting the MakeHuman body to the
 GameplayFootball skeleton, the kit shells, the baked ambient occlusion and

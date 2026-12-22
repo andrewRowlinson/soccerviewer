@@ -7,8 +7,9 @@
 // applyKits when the kits in use change.
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
-import { prepareBody, patchKitMaterial } from './graphics.js';
+import { prepareBody, patchKitMaterial, softenTerminator } from './graphics.js';
 import { inkOn, numberInk, kitTexture } from './kits.js';
+import foldsUrl from './assets/kit_folds.webp?url';
 import { ICON_TRACKED, ICON_POSITION, ICON_POSED, trackedTex, posedTex, guessTex,
          makeIcon, makeClipSprite, drawClipSprite, makeNameSprite } from './markers.js';
 
@@ -118,6 +119,17 @@ export function adoptBody(clipsGlb, sculptGlb, dlog) {
     const idx = geo.attributes.skinIndex;
     for (let i = 0; i < idx.array.length; i++) idx.array[i] = map[idx.array[i]];
     geo.computeBoundingSphere();
+    if (o.material.name === 'skin') {
+      // the bake counts skin under a sock or a sleeve as pitch dark (0.15),
+      // and the vertices at the edge carry that onto bare knees; it also
+      // multiplies the sunlight, not just the sky's. Lifted, it still grounds
+      // the chin and the collar without staining the limbs
+      const ao = geo.attributes.color;
+      for (let i = 0; i < ao.count; i++) {
+        const a = 0.72 + 0.28 * ao.getX(i);
+        ao.setXYZ(i, a, a, a);
+      }
+    }
     if (dst) {
       dst.geometry = geo;
       dst.material = o.material;      // the body's textures travel with it
@@ -202,6 +214,13 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
     }
   }
 
+  // the kit's cloth folds: a normal map on the kit atlas, simulated and baked
+  // by scripts/blender/bake_kit_folds.py, one texture for every shirt
+  const folds = new THREE.TextureLoader().load(foldsUrl);
+  folds.flipY = false;                       // glTF UV convention
+  folds.colorSpace = THREE.NoColorSpace;
+  folds.anisotropy = 4;
+
   const players = roster.map((p, pIdx) => {
     // a plain clone would leave the skinned mesh bound to the original bones
     const model = SkeletonUtils.clone(clipsGlb.scene);
@@ -222,9 +241,13 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
         o.material.color.set('#ffffff');
         kitMats.push(o.material);   // texture assigned by applyKits() below
         o.material.roughness = 0.78;
+        o.material.normalMap = folds;
+        o.material.normalScale.set(1.5, 1.5);
         patchKitMaterial(o.material, kitUniforms);
       } else if (name === 'skin') {
         o.material.roughness = 0.55;
+        o.material.onBeforeCompile = softenTerminator;
+        o.material.customProgramCacheKey = () => 'sv-skin';
       } else if (name === 'eye') {
         o.material.roughness = 0.08; o.material.metalness = 0;
         o.material.envMapIntensity = 1.4;      // the sky's catchlight

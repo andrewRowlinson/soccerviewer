@@ -56,6 +56,7 @@ The script builds the committed HEAD, commits the result to `gh-pages` and pushe
 | **moments** | jump to goals, shots and set pieces |
 | **names** | label every player; hovering a player names them too |
 | **player…** and 🧍 | with body pose: what a player can see, from above and through their eyes (see below) |
+| **stadium** | the stands, boards and corner flags on or off |
 | **raw**, **camera**, **pose** | see below |
 
 ## What you are looking at
@@ -66,7 +67,7 @@ in possession.
 
 With body-pose data loaded, each body follows the joints SkillCorner resolved, so a keeper's dive and a thrower's arms over the head come from the data; the model keeps its own limb lengths and takes only the directions. The double green marker above a player means the body is pose data; a single yellow marker means only the position is. The **pose** button shows the joints themselves. Where the joints drop out, the body blends back to the animation clips.
 
-The **raw** button turns the corrections off, so players and the ball follow the tracked positions as recorded: no ball snapping, so kicks may miss. Body pose stays on, being tracked data itself, which is why in raw mode the ball can hang beside a thrower whose hands are already up.
+The **raw** button shows the feed as recorded, to compare with the corrected version. The ball and the players follow the tracked positions with no smoothing, so kicks may miss. Posed bodies stand where the pose data puts them, at its own heights: nothing is set down on the turf, moved onto the tracked position or kept out of the body. The model's legs are longer than most players', so its feet often sink into the grass where the feed's do not. Tick **pose** as well to see the feed's exact joints, and judge the feed by those.
 
 The **camera** button shades the part of the pitch the broadcast could not see.
 The position of anyone standing in the shade is an extrapolated guess, which is also what the ✕ mark above a player means.
@@ -75,8 +76,8 @@ Some edits remain even in raw mode:
 
 - Where the broadcast cut away, there is no data at all. The timeline skips
   those gaps, so it covers tracked play only.
-- Throw-in takers are placed on the touchline when they are not tracked.
-- The ball motion is lightly smoothed. The ball never sinks below the turf, and frames with no recorded height are treated as ground level.
+- A ball with no recorded height is drawn on the turf.
+- With body-pose data, the body is our model, not the player's own: it takes the hips' place and the direction of every limb from the feed, and keeps its own limb lengths.
 - Without body-pose data, poses, animations and the direction players face derive from x/y positions. The walk, the run, the sprint, the sidestep, the backpedal and the standing turns (with and without the ball) are real ones all the same: averaged from tens to thousands of strides and turns in SkillCorner's open body-pose data (`scripts/mine_clips.mjs`), and retargeted onto the player at load; the rest of the animations are game clips.
 - Positions are interpolated between frames for smooth playback.
 
@@ -139,6 +140,9 @@ The SkillCorner converter is `match/skillcorner-parser.sql` (the tracking, the r
 | `match/moments.js` | the moments menu and the running score |
 | `match/tracking.js` | the tracked positions, read in windows ahead of the playhead |
 | `match/scene.js`, `match/graphics.js` | the stadium: scene, camera, renderer, controls; the sky, the grass, the goals and the kit shader |
+| `match/collisions.js` | what a body may not pass through, once the clip or the tracked pose is on a player: each arm is turned by the least that clears the shirt and shorts, and the body is lifted by however far its lowest boot is under the turf; off in **raw** |
+| `match/turf.js` | standing blades of grass near a low camera, carrying the ground's stripes, lines and shadows; none from higher up, or while the **camera** or **player** shading is on the turf |
+| `match/stadium.js` | the ground around the pitch: boards, stands, roof and corner flags, cut away wherever they would hide the pitch; scenery, not data. The **stadium** checkbox turns it off, and `?stadium=0` starts without it |
 | `match/clips.js` | the animation clips, and the timing that lands each clip's contact on the event frame |
 | `match/kits.js`, `match/markers.js` | shirt colours and textures; the markers and labels above the head |
 | `match/players.js` | the one body from the two model files, then the 22 players |
@@ -150,7 +154,8 @@ The SkillCorner converter is `match/skillcorner-parser.sql` (the tracking, the r
 | `match/gaze.js` | what a player can see, with body pose: the head frame and the visual field, the shade on the turf and the sighting counters, the view through their eyes |
 | `match/mined.js`, `scripts/mine_clips.mjs` | the clips mined from the body-pose data: the miner that averages them into `match/assets/mined_clips.json`, and the loader that retargets them onto the skeleton |
 | `viewer/index.html` | the clip viewer: one player on the centre spot playing any clip the match page can play |
-| `match/assets/` | the model files: the body, the clips, the ball, and the mined clips |
+| `match/assets/` | the model files: the body, the clips, the ball, and the mined clips; the kit's cloth folds |
+| `scripts/blender/` | the Blender scripts that simulate and bake `kit_folds.webp`, from the fitted player scenes (`player_fit.blend` and the dressed copy its kit build saves, not in this repo) |
 
 ## Credits & licenses
 
