@@ -35,6 +35,7 @@ const SHAPES = {
   square: { w: 1080, h: 1080, mbit: 7 },
   tall: { w: 1080, h: 1920, mbit: 10 },
 };
+const SIZES = { small: 0.6, standard: 1, best: 1.6 };   // times the shape's mbit
 // H.264 High, Main, then Baseline, at level 4.0: what phones and the social sites take
 const CODECS = ['avc1.640028', 'avc1.4d0028', 'avc1.42e028'];
 const STORE = 'soccerviewer.record';
@@ -67,14 +68,24 @@ export function createRecorder({ renderer, picture, ui, match, moments, last, FP
   const comp = document.createElement('canvas'), g = comp.getContext('2d', { alpha: false });
 
   // ---- the options ----
-  const shapeNow = () => document.querySelector('input[name="recShape"]:checked')?.value ?? 'wide';
+  const radio = (name, value) => document.querySelector(`input[name="${name}"]${value ? `[value="${value}"]` : ':checked'}`);
+  const shapeNow = () => radio('recShape').value, sizeNow = () => radio('recSize').value;
+  // what ten seconds come to, under each size
+  const showSizes = () => {
+    for (const [size, x] of Object.entries(SIZES))
+      radio('recSize', size).parentElement.querySelector('small').textContent =
+        `10 s: ${Math.round(SHAPES[shapeNow()].mbit * x * 10 / 8)} MB`;
+  };
   try {
     const kept = JSON.parse(localStorage.getItem(STORE) ?? '{}');
-    if (Object.hasOwn(SHAPES, kept.shape)) document.querySelector(`input[name="recShape"][value="${kept.shape}"]`).checked = true;
+    if (Object.hasOwn(SHAPES, kept.shape)) radio('recShape', kept.shape).checked = true;
+    if (Object.hasOwn(SIZES, kept.size)) radio('recSize', kept.size).checked = true;
     if (kept.hud === false) hudBox.checked = false;
   } catch { /* no storage: the defaults */ }
+  showSizes();
   opts.addEventListener('change', () => {
-    try { localStorage.setItem(STORE, JSON.stringify({ shape: shapeNow(), hud: hudBox.checked })); } catch { /* not kept */ }
+    showSizes();
+    try { localStorage.setItem(STORE, JSON.stringify({ shape: shapeNow(), size: sizeNow(), hud: hudBox.checked })); } catch { /* not kept */ }
   });
   const openOpts = on => {
     opts.hidden = !on; more.setAttribute('aria-expanded', on);
@@ -126,7 +137,8 @@ export function createRecorder({ renderer, picture, ui, match, moments, last, FP
   function start(moment = null) {
     if (state !== 'off' || !codec) return;
     openOpts(false);
-    shape = SHAPES[shapeNow()];
+    shape = { ...SHAPES[shapeNow()] };
+    shape.mbit *= SIZES[sizeNow()];
     failed = null; n = 0; armed = 0; waited = 0; nextAt = 0; clipName = '';
     stopAt = moment ? Math.min(moment.stop, last) : Infinity;
     mp4 = new Mp4Writer({ width: shape.w, height: shape.h, fps: RATE });
