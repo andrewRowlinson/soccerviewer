@@ -4,6 +4,7 @@
 // dipped up to 11 cm under. So once a player's body is final, whatever put it
 // there, the lowest point of his boots is found and, if it is under the turf,
 // the whole body is lifted by that much. Never pushed down: a jump is a jump.
+// Raw mode leaves it out.
 import * as THREE from 'three';
 import { HULLS, makeRetarget } from './pose.js';
 
