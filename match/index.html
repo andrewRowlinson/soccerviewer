@@ -68,19 +68,23 @@
                  padding: 0 6px; font: 12px/1.6 system-ui; }
   #helpBox .k { color: #8ab; }
   /* recording a clip (record.js) */
-  #recBox { display: flex; }
+  #recBox { display: flex; flex-direction: column; }
   #recBox[hidden], #recOpts[hidden], #recDone [hidden] { display: none; }
-  #rec { border-radius: 6px 0 0 6px; min-width: 7.2em; text-align: left; font-variant-numeric: tabular-nums; }
-  #recMore { border-radius: 0 6px 6px 0; border-left: 0; padding: 4px 8px; }
-  #rec i { display: inline-block; width: 10px; height: 10px; margin-right: 7px; border-radius: 50%; background: #ff4d4f; }
+  #views #rec { display: grid; place-items: center; height: 30px; padding: 0; border-radius: 6px 6px 0 0; }
+  #views #recMore { height: 18px; padding: 0; border-radius: 0 0 6px 6px; border-top: 0; font-size: 11px; line-height: 1; }
+  #recLabel { display: none; height: 18px; font-size: 12px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+  #recBox.busy #recMore { display: none; }      /* the time takes its place: nothing moves */
+  #recBox.busy #recLabel { display: block; }
+  #recBox.busy #rec { border-radius: 6px; }
+  #rec i { width: 14px; height: 14px; border-radius: 50%; background: #ff4d4f; }
   #rec.on { background: #7d1f24; border-color: #ff4d4f; }
   #rec.on i { border-radius: 2px; background: #fff; }
-  #rec:disabled, #recMore:disabled { opacity: .55; cursor: default; }
+  #rec:disabled { opacity: .55; cursor: default; }
   body.rec :is(#hud, #chip, #eyeChip, #cut) { visibility: hidden; }   /* the overlay says it, as the video will */
   canvas.shaped, #recOverlay { position: fixed; left: var(--rec-x); top: var(--rec-y); }
   canvas.shaped { outline: 2px solid #ff4d4f; }
   #recOverlay { width: var(--rec-w); height: var(--rec-h); pointer-events: none; }
-  #recOpts { position: fixed; right: 12px; z-index: 6; width: 17em; max-width: calc(100vw - 48px);
+  #recOpts { position: fixed; right: 56px; z-index: 6; box-sizing: border-box; width: 19em; max-width: calc(100vw - 68px);
              display: flex; flex-direction: column; gap: 10px; padding: 14px 16px;
              background: #1b212b; border: 1px solid #39424f; border-radius: 12px; }
   #recOpts fieldset { border: 0; margin: 0; padding: 0; display: flex; gap: 6px; }
@@ -119,7 +123,7 @@
   <div><b>raw</b> <span class="k">the feed as recorded, nothing smoothed or moved — kicks may miss, feet may sink; tick <b>pose</b> for its exact joints</span></div>
   <div><b>names</b> <span class="k">label every player; hovering a player names them too</span></div>
   <div><b>markers</b> <span class="k">the icons above the players, explained below</span></div>
-  <div><b>record</b> or <kbd>R</kbd> <span class="k">make a video of what you see, moving about as you like; press again to stop, then save it. <b>▾</b> has the shape, a caption, and whole goals in one click</span></div>
+  <div><span style="color:#ff4d4f">●</span> or <kbd>R</kbd> <span class="k">make a video of what you see, moving about as you like; press ■ to stop, then save it. <b>▾</b> has the shape, a caption, and whole goals in one click</span></div>
   <div><b>stadium</b> <span class="k">the stands around the pitch — scenery, not data</span></div>
   <div id="helpGaze" style="display:none"><b>player…</b> <span class="k">with body pose: pick a player there or click one on the pitch, and the pitch shades by what they can see — clear within 30° of the head's line, its pitch held within 15° of level (detail), a lighter shade to the edge of vision at 90°, dark out of view — while the others carry how long since this player last had them in view (within 90° of the head's line): <b>● now</b> in clear sight · <b>◐ now</b> at the edge of vision · a bare time out of view · <b>—</b> not in view in the last 30 s · <b>?</b> no head data; the colour ages with the number. The chip at the top names them and its arrow points the way their team attacks (up the 🚁 plan, which turns for them; through their eyes, down means behind). <kbd>Esc</kbd>, a second click on the player or the menu's top entry lets go</span><br>
        <span style="filter:grayscale(1)">🧍</span> <span class="k">through their eyes: sharp over the middle, a little soft toward the edge, in colour to the limit of the field, black beyond · <kbd>Esc</kbd>, 🚁 or <b>tv</b> to leave</span></div>
@@ -151,10 +155,6 @@
     <input id="markers" type="checkbox" checked> markers</label>
   <label id="stadiumlbl" title="the stands, boards and corner flags — scenery, not data">
     <input id="stadium" type="checkbox" checked> stadium</label>
-  <span id="recBox" hidden>
-    <button id="rec"><i></i><span id="recLabel">record</span></button>
-    <button id="recMore" title="recording options" aria-label="recording options" aria-expanded="false" aria-controls="recOpts">▾</button>
-  </span>
 </div>
 <div id="recOpts" hidden>
   <fieldset aria-label="shape of the video">
@@ -179,6 +179,11 @@
   <button data-view="heli" title="helicopter view, follows the ball — click again to swap ends">🚁</button>
   <button data-view="tv" title="broadcast angle">tv</button>
   <button id="eyeBtn" hidden title="through the eyes of the picked player (body pose) — Esc, 🚁 or tv to leave">🧍</button>
+  <span id="recBox" hidden>
+    <button id="rec"><i></i></button>
+    <button id="recMore" title="recording options" aria-label="recording options" aria-expanded="false" aria-controls="recOpts">▾</button>
+    <span id="recLabel"></span>
+  </span>
   <button id="helpBtn" title="controls & what things mean">?</button>
 </div>
 <script type="module">

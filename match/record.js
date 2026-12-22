@@ -1,4 +1,4 @@
-// Recording a clip: the record button in the bar, its options, the finished
+// Recording a clip: the record button among the views, its options, the finished
 // clip's preview, and the encoder behind them. The browser's own H.264
 // encoder (WebCodecs) makes the frames and mp4.js puts them in a file, so
 // nothing is uploaded and nothing is installed. Where the browser has no such
@@ -76,7 +76,7 @@ export function createRecorder({ renderer, picture, ui, match, moments, last, FP
   });
   const openOpts = on => {
     opts.hidden = !on; more.setAttribute('aria-expanded', on);
-    if (on) opts.style.bottom = $('bar').offsetHeight + 8 + 'px';
+    if (on) opts.style.top = btn.getBoundingClientRect().top + 'px';
   };
   more.onclick = () => { more.blur(); openOpts(opts.hidden); };
   addEventListener('pointerdown', e => {
@@ -114,10 +114,11 @@ export function createRecorder({ renderer, picture, ui, match, moments, last, FP
     document.body.classList.toggle('rec', on);
     btn.classList.toggle('on', on);
     btn.disabled = state === 'saving';
-    more.disabled = state !== 'off';
+    $('recBox').classList.toggle('busy', state !== 'off');
     btn.setAttribute('aria-pressed', on);
+    btn.ariaLabel = on ? 'stop recording' : 'record';
     btn.title = on ? 'stop recording (R)' : 'record what you see as a video (R)';
-    label.textContent = state === 'saving' ? 'saving…' : state === 'arming' ? 'ready…' : on ? mmss(n / RATE) : 'record';
+    label.textContent = state === 'on' ? mmss(n / RATE) : '…';
   }
 
   function start(moment = null) {

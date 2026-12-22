@@ -58,7 +58,7 @@ The script builds the committed HEAD, commits the result to `gh-pages` and pushe
 | **player…** and 🧍 | with body pose: what a player can see, from above and through their eyes (see below) |
 | **markers** | the icons above the players on or off (`?markers=0` starts without them); what they mean is below |
 | **stadium** | the stands, boards and corner flags on or off |
-| **record** or `R` | make a video of what you see (see below) |
+| **●** or `R` | make a video of what you see (see below) |
 | **raw**, **camera**, **pose** | see below |
 
 ## What you are looking at
@@ -85,9 +85,9 @@ Some edits remain even in raw mode:
 
 ## Recording a clip
 
-Press **record**, watch, and press it again: the clip plays back and **save video** keeps it as an MP4, ready to post. It records whatever view is on (tv, 🚁, a player's eyes, your own angle), and you can move the camera, change views, jump or pause while it runs. The red frame shows what will be in the video.
+Press the red **●** beside the views, watch, and press it again (it is a **■** meanwhile, with the time under it): the clip plays back and **save video** keeps it as an MP4, ready to post. It records whatever view is on (tv, 🚁, a player's eyes, your own angle), and you can move the camera, change views, jump or pause while it runs. The red frame shows what will be in the video.
 
-The **▾** beside it has the options: wide (1920 × 1080), square (1080 × 1080) or tall (1080 × 1920); the score, clock and names on or off; a caption; and **record a whole moment**, which goes to a goal, shot or set piece, films it from the run-up to a few seconds after, and stops by itself. For the cleanest picture switch the **markers** off first. In a square or tall video **tv** follows the ball, since the broadcast's full width would leave the players tiny.
+The **▾** under it has the options: wide (1920 × 1080), square (1080 × 1080) or tall (1080 × 1920); the score, clock and names on or off; a caption; and **record a whole moment**, which goes to a goal, shot or set piece, films it from the run-up to a few seconds after, and stops by itself. For the cleanest picture switch the **markers** off first. In a square or tall video **tv** follows the ball, since the broadcast's full width would leave the players tiny.
 
 It is not a screen capture. The match moves on exactly one video frame (1/30 s) for each picture drawn, once its data is loaded, so a slow computer takes longer but the video is just as smooth. Keep the tab in view: a hidden one pauses the recording. Clips stop at three minutes and have no sound.
 
