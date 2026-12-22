@@ -28,10 +28,12 @@ const KEY_EVERY = 2 * RATE;            // frames between key frames: seeking lan
 const QUEUE = 6;                       // frames the encoder may be behind
 const ARM_S = 1.2;                     // a whole moment: the camera settles on it before the first frame
 const READY_MS = 5000;                 // data that has not come by now is not coming
-const SHAPES = {                       // Mbit/s for the grass, which is all fine detail
-  wide: { w: 1920, h: 1080, mbit: 16 },
-  square: { w: 1080, h: 1080, mbit: 12 },
-  tall: { w: 1080, h: 1920, mbit: 16 },
+// Mbit/s: players and lines hold up at far less, the grass is what needs it.
+// At 10 it is hard to tell from 16, at 8 and below it smears
+const SHAPES = {
+  wide: { w: 1920, h: 1080, mbit: 10 },
+  square: { w: 1080, h: 1080, mbit: 7 },
+  tall: { w: 1080, h: 1920, mbit: 10 },
 };
 // H.264 High, Main, then Baseline, at level 4.0: what phones and the social sites take
 const CODECS = ['avc1.640028', 'avc1.4d0028', 'avc1.42e028'];
