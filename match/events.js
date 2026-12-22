@@ -132,7 +132,7 @@ async function alignThrowIns({ conn, match, roster, slotByPid, SCALE, FPS, dlog 
   // the first frame where the ball is moving fast and still near the thrower
   const RELEASE_LOOKBACK = 40;
   const ranges = [...new Set(rows.map(o => o.seq))]
-    .map(s => `seq BETWEEN ${s - RELEASE_LOOKBACK} AND ${s + 10}`).join(' OR ');
+    .map(s => `seq BETWEEN ${s - RELEASE_LOOKBACK} AND ${s + 10}`).join(' OR ') || 'FALSE';   // no throw-ins (a clip of a match): no rows
   const pq = await conn.query(`
     SELECT seq, frame_id, player_id, x, y FROM 'frames.parquet'
     WHERE ${ranges}`);
