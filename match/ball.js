@@ -109,12 +109,15 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
     const b0 = at(i0, 0), b1 = at(i1, 0);
     if (!glueEv && !isNaN(b0.x)) {
       const w0 = toWorld(b0.x, b0.y), w1 = toWorld(isNaN(b1.x) ? b0.x : b1.x, isNaN(b1.x) ? b0.y : b1.y);
-      const h0 = Math.max(win.ballZ[i0], 0), h1 = Math.max(win.ballZ[i1], 0);
+      // a height of exactly 0 is the parser's filler for one that was not
+      // recorded (z is the ball's centre): on the turf, in raw too
+      const hAt = i => RAW ? win.ballZ[i] || BALL_R : Math.max(win.ballZ[i], 0);
+      const h0 = hAt(i0), h1 = hAt(i1);
       // ease toward the tracked position: raw 10 fps noise makes a resting
       // ball visibly hop. Tracked z is the centre height; never let the
-      // (enlarged) ball sink into the turf
+      // (enlarged) ball sink into the turf. Raw does neither
       ballTarget.set(w0.x + (w1.x - w0.x) * k,
-                     Math.max(h0 + (h1 - h0) * k, BALL_R),
+                     RAW ? h0 + (h1 - h0) * k : Math.max(h0 + (h1 - h0) * k, BALL_R),
                      w0.z + (w1.z - w0.z) * k);
       if (cutNow) {
         // the arc shows where the ball went across a stoppage cut — but not
@@ -122,7 +125,8 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
         // kickoff-taker's boots and read as a touch), and not after a seek
         if (!goalGlueOn && !sought) effects.showTrace(ball.position.clone(), ballTarget.clone());
         ball.position.copy(ballTarget);                 // no swoosh across a cut
-      } else ball.position.lerp(ballTarget, Math.min(dt * 10, 1));
+      } else if (RAW) ball.position.copy(ballTarget);
+      else ball.position.lerp(ballTarget, Math.min(dt * 10, 1));
     }
   }
 

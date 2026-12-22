@@ -26,6 +26,12 @@
 // blends back to the clip over 0.4 s, the root going back where the clip
 // keeps it (the clips never move a bone's position, so nothing else would).
 //
+// Raw mode does none of that: no smoothing, no grounding, no anchoring on
+// the track, no blend with the clip and no limit on the head. The hips and
+// every direction are the feed's. The model's legs are longer than most
+// players', so its feet can sink where the feed's do not: the pose dots
+// (setDots) are then the feed's own joints.
+//
 // Throw-ins: the ball tracker names the release late (its first flight
 // sample comes a tenth to a third of a second after the thrower's hands have
 // opened, in most clean throws), so once the data is open each posed
@@ -454,7 +460,7 @@ export class PoseDriver {
 
   apply(ctx) {
     const { dt, frameId, players, slotByPid } = ctx;
-    this.limits = !ctx.raw;                                      // raw: the head as the data has it
+    this.raw = !!ctx.raw;                                        // raw: the joints as the data has them (see the top)
     this.clock += dt;
     const p = this.hold ?? (this.test ? this.src.first + (this.clock * 25) % (this.src.last - this.src.first)
                                       : frameId * POSE_PER_TRACKING);
@@ -507,23 +513,24 @@ export class PoseDriver {
       pl.rig.traverse(o => { if (o.isSkinnedMesh) o.frustumCulled = false; });
     }
     if (held) {
-      st.w = Math.max(0, st.w - dt / RAMP_OUT);
+      st.w = this.raw ? 0 : Math.max(0, st.w - dt / RAMP_OUT);
       if (st.w <= 0) { st.bones.body.position.copy(st.restPos); return; }   // the clip has the body back
     } else {
       // EMA the joints; restart after a gap (once the old pose has blended out)
-      if (!st.sm || this.clock - st.lastT > RESET_AFTER) { st.sm = Float32Array.from(raw); st.groundInit = false; st.w = 0; }
+      if (this.raw) { st.sm = Float32Array.from(raw); st.ground = 0; st.groundInit = false; }
+      else if (!st.sm || this.clock - st.lastT > RESET_AFTER) { st.sm = Float32Array.from(raw); st.groundInit = false; st.w = 0; }
       else {
         const a = 1 - Math.exp(-dt / SMOOTH_TAU);
         for (let i = 0; i < raw.length; i++) if (!isNaN(raw[i])) st.sm[i] += (raw[i] - st.sm[i]) * a;
       }
       st.lastT = this.clock; st.pid = pid;
-      st.w = Math.min(1, st.w + dt / RAMP_IN);
+      st.w = this.raw ? 1 : Math.min(1, st.w + dt / RAMP_IN);
     }
     const L = {};
     for (let i = 0; i < NJ; i++) L[JOINTS[i]] = new THREE.Vector3(st.sm[i * 3], st.sm[i * 3 + 1], st.sm[i * 3 + 2]);
     for (const k of ['midHip', 'neck', 'lHip', 'rHip', 'lShoulder', 'rShoulder', 'lEar', 'rEar', 'nose']) if (isNaN(L[k].x)) return;
     for (const k of JOINTS) L[k].y += st.ground;     // last frame's grounding, refined below
-    if (this.anchor) {                                // mid-hip over the tracked position
+    if (this.anchor && !this.raw) {                   // mid-hip over the tracked position
       const dx = pl.rig.position.x - L.midHip.x, dz = pl.rig.position.z - L.midHip.z;
       for (const k of JOINTS) { L[k].x += dx; L[k].z += dz; }
     }
@@ -539,7 +546,7 @@ export class PoseDriver {
     const parentQ = root.parent.getWorldQuaternion(new THREE.Quaternion());
     for (const name of ORDER) if (st.bones[name]) st.clipQ[name].copy(st.bones[name].quaternion);
     const got = this.rt.world(L, {});
-    if (this.limits && got.middle) for (const [name, range] of [['neck', NECK], ['head', HEAD]]) {
+    if (!this.raw && got.middle) for (const [name, range] of [['neck', NECK], ['head', HEAD]]) {
       if (!got[name]) continue;
       tmpQ.copy(got.middle).invert().multiply(got[name]);
       got[name].copy(got.middle).multiply(limitTurn(tmpQ, range));
@@ -579,7 +586,8 @@ export class PoseDriver {
       tmpA.addScaledVector(tmpB, HAND_END - FOREARM);
       low = Math.min(low, tmpA.y - HAND_PAD);
     }
-    if (low < Infinity) {
+    if (this.raw) st.lowest = low;
+    else if (low < Infinity) {
       const prev = st.ground, want = prev - low;
       if (!st.groundInit || want > prev) { st.ground = want; st.groundInit = true; }
       else st.ground += (want - prev) * (1 - Math.exp(-dt / GROUND_TAU));

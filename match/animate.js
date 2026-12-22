@@ -41,7 +41,7 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
     const inThrow = ev && f0 >= ev.seq - THROW_PRE;
 
     if (isNaN(p0.x) || isNaN(p1.x)) {
-      if (!ev) { hidePlayer(pl); return; }
+      if (!ev || RAW) { hidePlayer(pl); return; }   // raw: no data, no man
       // untracked thrower: stand him at the spot (ball attached via glue),
       // flagged as a guess since the camera lost him
       showPlayer(pl, 0, dt);
@@ -121,7 +121,8 @@ export function createAnimator({ players, showPlayer, hidePlayer, setClip, setCl
     const om = Math.hypot(pl.ox, pl.oz);
     const mdt = dt * Math.abs(tlRate);
     pl.cvx = 0; pl.cvz = 0;
-    if (om > 1e-3 && mdt > 1e-4) {
+    if (RAW) pl.ox = pl.oz = 0;                 // raw: no debt left over from the reenactment
+    else if (om > 1e-3 && mdt > 1e-4) {
       const step = Math.min(om, 2.5 * mdt);
       pl.ox -= (pl.ox / om) * step;
       pl.oz -= (pl.oz / om) * step;
