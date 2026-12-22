@@ -267,12 +267,20 @@ const GROUND_FRAG = /* glsl */`
     float mottle = texture2D(uNoise, P * 0.009 + 0.3).r;
     float mottle2 = texture2D(uNoise, P * 0.06 + 0.7).g;
     float inPitch = step(ax, uHalfL + 2.5) * step(az, uHalfW + 2.5);
-    float band = floor((P.x + uHalfL) / uStripeW);
-    float parity = mod(band, 2.0) * 2.0 - 1.0;
+    // the mower's edges wander a few cm and blur where the bent blades mix
+    float across = (P.x + uHalfL) / uStripeW + (mottle2 - 0.5) * 0.05;
+    float tri = abs(fract(across * 0.5 + 0.25) - 0.5) * 4.0 - 1.0;      // -1..1, zero on the edges
+    float parity = clamp(tri * uStripeW / 0.35, -1.0, 1.0);
+    // and it crosses the pitch as well, more faintly
+    float cross_ = clamp((abs(fract(P.y / (2.0 * uStripeW)) - 0.5) * 4.0 - 1.0) * uStripeW / 0.35, -1.0, 1.0);
     vec3 V = normalize(cameraPosition - vWorldPos3);
     float lean = parity * clamp(V.z * 1.6, -1.0, 1.0);
-    float stripe = 1.0 + inPitch * (0.055 * parity + 0.095 * lean);
+    float stripe = 1.0 + inPitch * (0.068 * parity + 0.110 * lean + 0.022 * cross_);
     vec3 grass = uTint * stripe * (1.0 + (mottle - 0.5) * 0.22 + (mottle2 - 0.5) * 0.10);
+    // no lawn is one green: drier and lusher drifts metres across, and fine flecks
+    float drift = texture2D(uNoise, P * 0.021 + 0.11).g * 0.6 + texture2D(uNoise, P.yx * 0.11 + 0.5).r * 0.4;
+    grass *= mix(vec3(0.90, 0.97, 0.92), vec3(1.13, 1.04, 0.94), smoothstep(0.25, 0.75, drift));
+    grass *= 0.94 + 0.12 * texture2D(uNoise, P * 0.9).b;
     grass = mix(grass * vec3(1.06, 1.0, 0.82), grass, inPitch);
     // worn turf: goalmouths and the centre
     float wear = exp(-(pow(max(ax - uHalfL + 4.5, 0.0), 2.0) * 0.08 + P.y * P.y * 0.012))
@@ -311,6 +319,31 @@ const GROUND_FRAG = /* glsl */`
     diffuseColor.rgb = mix(diffuseColor.rgb, uLine * (0.88 + 0.6 * lum), line * 0.96);
   }
 `;
+// the ground's colours and markings on a standard material (the turf's
+// standing blades, turf.js, run it too)
+export function patchGround(shader, uniforms) {
+  Object.assign(shader.uniforms, uniforms);
+  shader.vertexShader = 'varying vec3 vWorldPos3;\n' + shader.vertexShader.replace(
+    '#include <fog_vertex>',
+    '#include <fog_vertex>\n  vWorldPos3 = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+  shader.fragmentShader = `
+uniform float uHalfL, uHalfW, uStripeW;
+uniform sampler2D uNoise;
+uniform vec3 uTint, uLine;
+uniform vec4 uPaved;
+varying vec3 vWorldPos3;
+float sdBox(vec2 p, vec2 b) {
+  vec2 q = abs(p) - b;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+}
+` + shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n' + GROUND_FRAG);
+  // the haze's pale blue is right across the pitch, but at the skyline it
+  // drew a white seam under the trees: far ground fades to their colour
+  shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>', `
+  float haze = 1.0 - exp(-fogDensity * fogDensity * vFogDepth * vFogDepth);
+  vec3 hazeCol = mix(fogColor, vec3(0.47, 0.54, 0.52), smoothstep(150.0, 900.0, vFogDepth));
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, hazeCol, haze);`);
+}
 export function makeGround({ halfL, halfW, grass, noise, size = 4000 }) {
   const geo = new THREE.PlaneGeometry(size, size, 1, 1);
   geo.rotateX(-Math.PI / 2);
@@ -330,29 +363,7 @@ export function makeGround({ halfL, halfW, grass, noise, size = 4000 }) {
     uTint: { value: new THREE.Color(1.28, 1.16, 1.0) },
     uLine: { value: new THREE.Color(0.95, 0.95, 0.93) },
   };
-  mat.onBeforeCompile = shader => {
-    Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = 'varying vec3 vWorldPos3;\n' + shader.vertexShader.replace(
-      '#include <fog_vertex>',
-      '#include <fog_vertex>\n  vWorldPos3 = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-    shader.fragmentShader = `
-uniform float uHalfL, uHalfW, uStripeW;
-uniform sampler2D uNoise;
-uniform vec3 uTint, uLine;
-uniform vec4 uPaved;
-varying vec3 vWorldPos3;
-float sdBox(vec2 p, vec2 b) {
-  vec2 q = abs(p) - b;
-  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
-}
-` + shader.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n' + GROUND_FRAG);
-    // the haze's pale blue is right across the pitch, but at the skyline it
-    // drew a white seam under the trees: far ground fades to their colour
-    shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>', `
-  float haze = 1.0 - exp(-fogDensity * fogDensity * vFogDepth * vFogDepth);
-  vec3 hazeCol = mix(fogColor, vec3(0.47, 0.54, 0.52), smoothstep(150.0, 900.0, vFogDepth));
-  gl_FragColor.rgb = mix(gl_FragColor.rgb, hazeCol, haze);`);
-  };
+  mat.onBeforeCompile = shader => patchGround(shader, uniforms);
   mat.customProgramCacheKey = () => 'sv-ground';
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
@@ -589,7 +600,8 @@ export function fitShadow(light, box, margin = 2) {
 
 // ---------- resolution governor ----------
 // Start at the device's pixel ratio (capped) and step down while the frame
-// rate stays low; never back up, so it cannot oscillate.
+// rate stays low; never back up, so it cannot oscillate. shed(), when set, is
+// asked first: true if it could switch some extra off instead.
 export class ResolutionGovernor {
   constructor(renderer, { max = Math.min(devicePixelRatio || 1, 2), min = 1, onChange = null } = {}) {
     this.renderer = renderer; this.dpr = max; this.min = min; this.onChange = onChange;
@@ -603,6 +615,7 @@ export class ResolutionGovernor {
     if (this.acc < 3) return;
     const fps = this.n / this.acc;
     this.acc = 0; this.n = 0;
+    if (fps < 45 && this.shed?.()) return;
     if (fps < 45 && this.dpr > this.min) {
       this.dpr = Math.max(this.min, Math.round((this.dpr - 0.25) * 100) / 100);
       this.renderer.setPixelRatio(this.dpr);

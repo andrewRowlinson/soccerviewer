@@ -136,6 +136,7 @@
 //                 moments menu and the running score)
 //   tracking.js   the tracked positions, in windows ahead of the playhead
 //   arms.js       hands and forearms kept out of the body
+//   turf.js       standing grass near the camera
 //   scene.js      the stadium: scene, camera, renderer, controls
 //   players.js    the one body, then the 22 players (kits.js, markers.js)
 //   clips.js      the animation clips and the timing of each action
@@ -168,6 +169,7 @@ import { createTracking } from './tracking.js';
 import { createScene } from './scene.js';
 import { createStadium } from './stadium.js';
 import { createArmClearance } from './arms.js';
+import { createTurf } from './turf.js';
 import { createEffects } from './effects.js';
 import { createUI } from './ui.js';
 import { loadClips, timeActions, throwTiming } from './clips.js';
@@ -297,6 +299,8 @@ const stadiumBox = document.getElementById('stadium');
 stadiumBox.checked = PARAMS.get('stadium') !== '0';
 stadiumBox.onchange = () => stadium.setVisible(stadiumBox.checked);
 stadiumBox.onchange();
+const turf = createTurf({ scene, ground, pitch });   // standing blades near the camera (turf.js)
+governor.shed = () => turf.shed();   // the first thing to go on a slow machine
 const hooks = [];   // per-frame extensions, called after the ball logic, before the render
 let gaze = null;    // what a player can see (gaze.js), once a pose file is open
 window.__viewer = { scene, camera, controls, renderer, throwsBySlot, slotByPid,
@@ -304,6 +308,7 @@ window.__viewer = { scene, camera, controls, renderer, throwsBySlot, slotByPid,
 // animation-state probe: __viewer.probe(playerId) — what is this rig doing
 // RIGHT NOW (clip, playback rate, smoothed pace, active one-shot)? Fill in
 // players/frame getters where they exist; wired fully once players build.
+window.__viewer.grass = turf;
 window.__viewer.probe = pid => {
   const v = window.__viewer;
   const slot = v.slotByPid.get(pid);
@@ -566,6 +571,9 @@ renderer.setAnimationLoop(() => {
 
   controls.update();
   clampAbovePitch();
+  // no blades where they would stand up through the shading on the turf, nor in the eye view's six-way picture
+  turf.setVisible(!gaze?.slot && !ui.cam);
+  turf.update(camera);
   if (!(gaze && gaze.render())) renderer.render(scene, camera);   // the eye view draws its own picture
 });
 

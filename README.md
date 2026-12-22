@@ -141,7 +141,8 @@ The SkillCorner converter is `match/skillcorner-parser.sql` (the tracking, the r
 | `match/tracking.js` | the tracked positions, read in windows ahead of the playhead |
 | `match/scene.js`, `match/graphics.js` | the stadium: scene, camera, renderer, controls; the sky, the grass, the goals and the kit shader |
 | `match/arms.js` | keeps hands and forearms out of the body: once the clip or the tracked pose is on a player, each arm is turned by the least that clears the shirt and shorts; off in **raw** |
-| `match/stadium.js` | the ground around the pitch: boards, stands, crowd, roof and corner flags, cut away wherever they would hide the pitch; scenery, not data. the **stadium** checkbox turns it off, and `?stadium=0` starts without it |
+| `match/turf.js` | standing blades of grass near a low camera, carrying the ground's stripes, lines and shadows; none from higher up, or while the **camera** or **player** shading is on the turf |
+| `match/stadium.js` | the ground around the pitch: boards, stands, crowd, roof and corner flags, cut away wherever they would hide the pitch; scenery, not data. The **stadium** checkbox turns it off, and `?stadium=0` starts without it |
 | `match/clips.js` | the animation clips, and the timing that lands each clip's contact on the event frame |
 | `match/kits.js`, `match/markers.js` | shirt colours and textures; the markers and labels above the head |
 | `match/players.js` | the one body from the two model files, then the 22 players |
