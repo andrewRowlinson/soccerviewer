@@ -243,6 +243,18 @@ def seam_fade(near=5, far=16):
     t = np.clip((d - near) / (far - near), 0, 1)
     return (t * t * (3 - 2 * t))[..., None]
 f = seam_fade()
+# and over the nipples, where the cloth catches first: a crease that starts there reads
+# as one. (12 cm either side, 11.5 cm under the shoulder joint, standing)
+sy = json.loads(player['sv_J'])['left_shoulder'][2] - 0.115
+vv, uu = np.mgrid[0:SIZE, 0:SIZE] / SIZE
+uvl = low.data.uv_layers.active.data
+for sx in (-0.12, 0.12):
+    near = [(uvl[l.index].uv[:], low.data.vertices[l.vertex_index].co) for l in low.data.loops]
+    near = [(t, c) for t, c in near if c.y < -0.05 and math.hypot(c.x - sx, c.z - sy) < 0.09 and t[1] > 1 - 0.335]
+    fit, *_ = np.linalg.lstsq(np.array([(1, *t) for t, _ in near]), np.array([(c.x - sx, c.z - sy) for _, c in near]), rcond=None)
+    dx, dz = (fit[0, i] + fit[1, i] * uu + fit[2, i] * vv for i in (0, 1))
+    t = np.clip((np.hypot(dx, dz) - 0.03) / 0.05, 0, 1)
+    f = f * np.where(vv > 1 - 0.335, 0.12 + 0.88 * t * t * (3 - 2 * t), 1)[..., None]
 a[..., :3] = a[..., :3] * f + flat * (1 - f)
 v = 1 - (np.arange(SIZE) + 0.5) / SIZE            # row 0 is the bottom
 a[v > 0.567, :, :3] = flat
