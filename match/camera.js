@@ -149,7 +149,7 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
     }
     if (heliPick) { const want = attackSign(heliPick); if (want) { planSign = want; planKey = heliPick.slot + ':' + want; } }
     d = 22.5 / Math.tan(BASE_FOV * Math.PI / 360);
-    const c = heliClip(ball.position.x + heliAtk * HELI_LEAD * 22.5, ball.position.z, d);
+    const c = heliClip(ball.position.x + (heliAtk * HELI_LEAD * (1 - bar) - planSign * bar) * 22.5, ball.position.z, d);
     snapTo(c.x - planSign * d * 0.05, d, c.z, c.x, 0.2, c.z);
     heliFollow = true;
     heliLock.copy(snapA.toT);
@@ -202,13 +202,23 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
   let heliFollow = false;
   const heliLock = new THREE.Vector3();
   const HELI_EDGE = 4;                          // metres of surround allowed in frame
-  function heliClip(x, z, dist) {
+  // the control bar lies over the bottom of the picture, and a goal behind it
+  // is not in view: bar is its share of the height, and the hover frames the
+  // part above it, whose middle sits bar x halfV up the screen
+  let bar = 0;
+  const barEl = document.getElementById('bar');
+  const readBar = () => { bar = barEl ? Math.min(barEl.offsetHeight / innerHeight, 0.4) : 0; };
+  if (barEl) new ResizeObserver(readBar).observe(barEl);
+  addEventListener('resize', readBar);
+  // up: the pitch axis's share of screen-up, +1 / -1 by which goal is on top
+  function heliClip(x, z, dist, up = planSign) {
     const halfV = dist * Math.tan(camera.fov * Math.PI / 360);
     const halfH = halfV * camera.aspect;
     // screen-vertical is the pitch axis (x), screen-horizontal the width (z)
-    const limX = Math.max(0, HALF_L + HELI_EDGE - halfV);
+    const edge = HALF_L + HELI_EDGE;
+    const lo = halfV * (1 - bar * (1 + up)) - edge, hi = edge - halfV * (1 - bar * (1 - up));
     const limZ = Math.max(0, match.pitch_width * SCALE / 2 + HELI_EDGE - halfH);
-    return { x: THREE.MathUtils.clamp(x, -limX, limX), z: THREE.MathUtils.clamp(z, -limZ, limZ) };
+    return { x: lo > hi ? (lo + hi) / 2 : THREE.MathUtils.clamp(x, lo, hi), z: THREE.MathUtils.clamp(z, -limZ, limZ) };
   }
   const HELI_BAND = 0.4;                        // free zone, fraction of half-extent
   const HELI_KEEP = 0.75;                       // the ball itself never goes past this
@@ -263,7 +273,7 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
     // picked player, who widens both spans
     const bx = ball.position.x - controls.target.x, bz = ball.position.z - controls.target.z;
     const bdx = bx * heliR.x + bz * heliR.z, bdz = bx * heliF.x + bz * heliF.z;
-    const lead = heliAtk * HELI_LEAD * dist * tanV;           // metres ahead along the pitch axis (x)
+    const lead = heliAtk * HELI_LEAD * dist * tanV * (1 - bar);           // metres ahead along the pitch axis (x)
     const ldx = bdx + lead * heliR.x, ldz = bdz + lead * heliF.x;
     let edx = ldx, edz = ldz, kdx = bdx, kdz = bdz;
     if (extra) {
@@ -271,7 +281,7 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
       edx = kdx = ex * heliR.x + ez * heliR.z; edz = kdz = ex * heliF.x + ez * heliF.z;
       // the height that holds both inside the keep band, with a margin
       const needV = Math.max(Math.abs(bdx - edx) / 2 / (HELI_KEEP * camera.aspect),
-                             Math.abs(bdz - edz) / 2 / HELI_KEEP) * 1.08;
+                             Math.abs(bdz - edz) / 2 / (HELI_KEEP * (1 - bar))) * 1.08;
       const want = Math.min(Math.max(heliDist, needV / tanV), controls.maxDistance);
       if (Math.abs(want - dist) > 0.01) {
         const nd = sought ? want : dist + (want - dist) * Math.min(dt * (want > dist ? 3 : 1), 1);
@@ -280,11 +290,11 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
       }
     }
     heliSetDist = dist;
-    const halfV = dist * tanV;
-    const halfH = halfV * camera.aspect;
+    const halfH = dist * tanV * camera.aspect;
+    const halfV = dist * tanV * (1 - bar), mid = dist * tanV * bar;   // the part above the control bar, and its middle
     const bandH = halfH * HELI_BAND, bandV = halfV * HELI_BAND;
     let exX = spanEx(Math.min(ldx, edx), Math.max(ldx, edx), bandH);
-    let exZ = spanEx(Math.min(ldz, edz), Math.max(ldz, edz), bandV);
+    let exZ = spanEx(Math.min(ldz, edz) - mid, Math.max(ldz, edz) - mid, bandV);
     // hard containment: whatever the lead thinks, neither the ball nor the
     // player gets past ~75% of the way to the frame edge. Covers a stale
     // attack direction by pulling the frame back at once; the lead then
@@ -292,13 +302,13 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
     const keepH = halfH * HELI_KEEP, keepV = halfV * HELI_KEEP;
     let hard = false;
     const hx = spanEx(Math.min(bdx, kdx), Math.max(bdx, kdx), keepH);
-    const hz = spanEx(Math.min(bdz, kdz), Math.max(bdz, kdz), keepV);
+    const hz = spanEx(Math.min(bdz, kdz) - mid, Math.max(bdz, kdz) - mid, keepV);
     if (hx) { exX = hx; hard = true; }
     if (hz) { exZ = hz; hard = true; }
     if (!exX && !exZ) return;
     const k = sought ? 1 : Math.min(dt * (hard ? 8 : 4), 1);
     heliD.set(0, 0, 0).addScaledVector(heliR, exX * k).addScaledVector(heliF, exZ * k);
-    const c = heliClip(controls.target.x + heliD.x, controls.target.z + heliD.z, dist);
+    const c = heliClip(controls.target.x + heliD.x, controls.target.z + heliD.z, dist, heliF.x);
     heliD.x = c.x - controls.target.x; heliD.z = c.z - controls.target.z;
     camera.position.add(heliD);
     controls.target.add(heliD);
