@@ -27,14 +27,17 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
   const ball = ballGlb.scene;
   // a size 5 (22 cm, centre-pivot GLB) is a few pixels at pitch zoom, so the
   // ball is drawn larger — by the frame loop, only as far as its picture
-  // needs (BALL_MIN_PX across), never beyond BALL_MAX (from a hover 145 m up
-  // that is what the 7 px take; a 1.6× ball was 2 px there, lost among the
-  // players), and at true size up close. Through a player's eyes the loop
-  // caps it at 1.6×: a ball 50 m off is small, and that is the point. Its
+  // needs (BALL_MIN_PX across), and at true size up close. The cap depends on
+  // how steeply the camera looks down on it: BALL_MAX from above (from a hover
+  // 145 m up that is what the 7 px take; a 1.6× ball was 2 px there, lost
+  // among the players), BALL_MAX_LOW from a low angle, where a far ball stands
+  // beside players and goals and a 5× one is a metre wide. Through a player's
+  // eyes the loop holds it at 1.6× too: a ball 50 m off is small. Its
   // visual radius follows: the leash, the glue, the clearances, the spin and
   // the shadow all read BALL_R
   const BALL_MIN_PX = 7;               // CSS px the ball's diameter should span
-  const BALL_MAX = 5;
+  const BALL_MAX = 5, BALL_MAX_LOW = 1.6;
+  const LOW_SIN = Math.sin(35 * Math.PI / 180), HIGH_SIN = Math.sin(60 * Math.PI / 180);   // the cap eases between these camera elevations
   let ballScale = 1.6, BALL_R = 0.11 * ballScale;
   ball.scale.setScalar(ballScale);
   // a held ball keeps clear of these body spheres: [bone, lift along it, radius]
@@ -73,11 +76,15 @@ export function createBall({ ballGlb, scene, camera, players, effects, toWorld, 
   function resizeBall(maxScale = BALL_MAX) {
     // the ball's size for this frame, from how big a real one would look
     // (last frame's camera and ball): true size once 22 cm span BALL_MIN_PX,
-    // enlarged to reach them when they do not, never past maxScale
+    // enlarged to reach them when they do not, never past maxScale nor the
+    // cap for the camera's angle
     {
       const focal = innerHeight / (2 * Math.tan(camera.fov * Math.PI / 360));
-      const px = 0.22 * focal / Math.max(1, camera.position.distanceTo(ball.position));
-      ballScale = THREE.MathUtils.clamp(BALL_MIN_PX / px, 1, maxScale);
+      const dist = Math.max(1, camera.position.distanceTo(ball.position));
+      const px = 0.22 * focal / dist;
+      const above = THREE.MathUtils.smoothstep((camera.position.y - ball.position.y) / dist, LOW_SIN, HIGH_SIN);
+      const cap = Math.min(maxScale, THREE.MathUtils.lerp(BALL_MAX_LOW, BALL_MAX, above));
+      ballScale = THREE.MathUtils.clamp(BALL_MIN_PX / px, 1, cap);
       ball.scale.setScalar(ballScale);
       BALL_R = 0.11 * ballScale;
     }
