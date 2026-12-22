@@ -19,7 +19,14 @@ export function createCameraMoves({ camera, controls, ball, players, match, pitc
   // W A S D pan camera + target across the pitch (camera-relative). The arrows
   // drive the timeline instead (see the play controls)
   const keys = new Set();
+  // A release can go unheard: in another window or pane, or while Cmd is down
+  // (macOS sends no keyup then), and with Alt it comes under another name. So
+  // losing the page or pressing one of those lets every key go
+  const letGo = () => keys.clear();
+  addEventListener('blur', letGo);
+  document.addEventListener('visibilitychange', letGo);
   addEventListener('keydown', e => {
+    if (e.metaKey || e.ctrlKey || e.altKey) { letGo(); return; }
     const k = e.key.toLowerCase();
     if (k === 'shift') keys.add(k);   // held with the keys: double pace
     if (['w','a','s','d'].includes(k)) {
