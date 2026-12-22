@@ -383,6 +383,32 @@ export function makeRetarget(restBones) {
 }
 export const boneParent = name => NAT.bones[name].parent;
 
+// ---- how far a neck goes -------------------------------------------------------------------
+// The nose and ears are a hand's width apart, so an error of a few cm in one
+// of them turns the head a long way: the data has chins inside chests and
+// faces past the shoulder. The neck and the head are held to what a neck can
+// do on these shoulders, in degrees from the rest pose: tipped forward (at 46
+// the model's chin is on its collar), back and to the side, and turned. Up to
+// FREE of the way the data is followed as it is, beyond it ever less
+const NECK = { front: 30, back: 22, side: 24, turn: 45 };       // the neck's own share
+const HEAD = { front: 46, back: 34, side: 36, turn: 78 };       // the head, neck included
+const FREE = 0.75;
+const Z = new THREE.Vector3(0, 0, 1), limU = new THREE.Vector3(), limS = new THREE.Quaternion(), limT = new THREE.Quaternion();
+const ease = (x, max) => (x <= FREE * max ? x : max * (FREE + (1 - FREE) * Math.tanh((x / max - FREE) / (1 - FREE))));
+// q: a bone's turn within the trunk's frame (x to the left, y back, z up)
+export function limitTurn(q, { front, back, side, turn }) {
+  limU.copy(Z).applyQuaternion(q);
+  limS.setFromUnitVectors(Z, limU);                              // the tip of its axis...
+  limT.copy(limS).invert().multiply(q);                          // ...and the turn about it
+  let t = 2 * Math.atan2(limT.z, limT.w) * THREE.MathUtils.RAD2DEG;
+  t = t > 180 ? t - 360 : t < -180 ? t + 360 : t;
+  const tip = Math.acos(Math.min(1, Math.max(-1, limU.z))) * THREE.MathUtils.RAD2DEG, h = Math.hypot(limU.x, limU.y) || 1;
+  const max = 1 / Math.hypot(limU.x / h / side, limU.y / h / (limU.y < 0 ? front : back));
+  const tipTo = ease(tip, max), turnTo = Math.sign(t) * ease(Math.abs(t), turn);
+  if (tip > 1e-3) limS.slerp(limT.identity(), 1 - tipTo / tip);
+  return q.copy(limS).multiply(limT.setFromAxisAngle(Z, turnTo * THREE.MathUtils.DEG2RAD));
+}
+
 // ---- the driver ------------------------------------------------------------------------------
 export class PoseDriver {
   constructor(viewer, src, { dots = false, test = false, anchor = true } = {}) {
@@ -428,6 +454,7 @@ export class PoseDriver {
 
   apply(ctx) {
     const { dt, frameId, players, slotByPid } = ctx;
+    this.limits = !ctx.raw;                                      // raw: the head as the data has it
     this.clock += dt;
     const p = this.hold ?? (this.test ? this.src.first + (this.clock * 25) % (this.src.last - this.src.first)
                                       : frameId * POSE_PER_TRACKING);
@@ -512,6 +539,11 @@ export class PoseDriver {
     const parentQ = root.parent.getWorldQuaternion(new THREE.Quaternion());
     for (const name of ORDER) if (st.bones[name]) st.clipQ[name].copy(st.bones[name].quaternion);
     const got = this.rt.world(L, {});
+    if (this.limits && got.middle) for (const [name, range] of [['neck', NECK], ['head', HEAD]]) {
+      if (!got[name]) continue;
+      tmpQ.copy(got.middle).invert().multiply(got[name]);
+      got[name].copy(got.middle).multiply(limitTurn(tmpQ, range));
+    }
     for (const name of ORDER) {
       const bone = st.bones[name], W = got[name];
       if (!bone || !W) continue;

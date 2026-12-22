@@ -67,7 +67,7 @@ in possession.
 
 With body-pose data loaded, each body follows the joints SkillCorner resolved, so a keeper's dive and a thrower's arms over the head come from the data; the model keeps its own limb lengths and takes only the directions. The double green marker above a player means the body is pose data; a single yellow marker means only the position is. The **pose** button shows the joints themselves. Where the joints drop out, the body blends back to the animation clips.
 
-The **raw** button turns the corrections off, so players and the ball follow the tracked positions as recorded: no ball snapping, so kicks may miss. Arms are also left where the data has them, even inside the body. Body pose stays on, being tracked data itself, which is why in raw mode the ball can hang beside a thrower whose hands are already up.
+The **raw** button turns the corrections off, so players and the ball follow the tracked positions as recorded: no ball snapping, so kicks may miss. Arms and heads are also left where the data has them, even inside the body. Body pose stays on, being tracked data itself, which is why in raw mode the ball can hang beside a thrower whose hands are already up.
 
 The **camera** button shades the part of the pitch the broadcast could not see.
 The position of anyone standing in the shade is an extrapolated guess, which is also what the ✕ mark above a player means.

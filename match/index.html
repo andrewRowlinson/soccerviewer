@@ -526,7 +526,7 @@ renderer.setAnimationLoop(() => {
   // then find the striking part, the wrists and the palms where the data
   // put them, not where the clip had them
   const fid = win.frameIds[i0] + (win.frameIds[i1] - win.frameIds[i0]) * k;
-  const hookCtx = { dt, frameId: fid, playing: ui.playing, speed: ui.speed, players, slotByPid, scene };
+  const hookCtx = { dt, frameId: fid, playing: ui.playing, speed: ui.speed, players, slotByPid, scene, raw: RAW };
   if (poseNow) poseNow.apply(hookCtx);
   arms.clear(!RAW, sought || cutNow ? 0 : dt);   // hands and forearms out of the body (arms.js); raw leaves them where the data has them
 
