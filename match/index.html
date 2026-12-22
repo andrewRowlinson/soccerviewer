@@ -397,9 +397,8 @@ window.__viewer.players = players;
         gaze = g.createGaze({ scene, camera, renderer, controls, players, match, pitch, ui, tracking,
                               slotByPid, FPS, NSLOTS, driver, ball, teamTag, params: PARAMS });
         window.__viewer.gaze = gaze;
-        // the sight model checked against the match's passes (gaze-scan.js), from the console
-        window.__viewer.scanPasses = opts => import('./gaze-scan.js')
-          .then(m => m.scanPasses({ conn, driver, slotByPid, pitch, FPS }, opts));
+        // the sight model checked against the match's passes, from the console
+        window.__viewer.scanPasses = opts => g.scanPasses({ conn, driver, pitch, FPS }, opts);
         const hg = document.getElementById('helpGaze');
         if (hg) hg.style.display = '';
       });
