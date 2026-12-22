@@ -56,6 +56,7 @@ The script builds the committed HEAD, commits the result to `gh-pages` and pushe
 | **moments** | jump to goals, shots and set pieces |
 | **names** | label every player; hovering a player names them too |
 | **player…** and 🧍 | with body pose: what a player can see, from above and through their eyes (see below) |
+| **markers** | the icons above the players on or off (`?markers=0` starts without them); what they mean is below |
 | **stadium** | the stands, boards and corner flags on or off |
 | **raw**, **camera**, **pose** | see below |
 

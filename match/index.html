@@ -88,6 +88,7 @@
   <div><b>moments</b> <span class="k">jump to goals, shots &amp; set pieces</span></div>
   <div><b>raw</b> <span class="k">the feed as recorded, nothing smoothed or moved — kicks may miss, feet may sink; tick <b>pose</b> for its exact joints</span></div>
   <div><b>names</b> <span class="k">label every player; hovering a player names them too</span></div>
+  <div><b>markers</b> <span class="k">the icons above the players, explained below</span></div>
   <div><b>stadium</b> <span class="k">the stands around the pitch — scenery, not data</span></div>
   <div id="helpGaze" style="display:none"><b>player…</b> <span class="k">with body pose: pick a player there or click one on the pitch, and the pitch shades by what they can see — clear within 30° of the head's line, its pitch held within 15° of level (detail), a lighter shade to the edge of vision at 90°, dark out of view — while the others carry how long since this player last had them in view (within 90° of the head's line): <b>● now</b> in clear sight · <b>◐ now</b> at the edge of vision · a bare time out of view · <b>—</b> not in view in the last 30 s · <b>?</b> no head data; the colour ages with the number. The chip at the top names them and its arrow points the way their team attacks (up the 🚁 plan, which turns for them; through their eyes, down means behind). <kbd>Esc</kbd>, a second click on the player or the menu's top entry lets go</span><br>
        <span style="filter:grayscale(1)">🧍</span> <span class="k">through their eyes: sharp over the middle, a little soft toward the edge, in colour to the limit of the field, black beyond · <kbd>Esc</kbd>, 🚁 or <b>tv</b> to leave</span></div>
@@ -115,6 +116,8 @@
     <input id="cam" type="checkbox"> camera</label>
   <label id="poselbl" style="display:none" title="spheres at the joints the pose file gives — hands, feet, pelvis, head… — the ones driving the bones">
     <input id="pose" type="checkbox"> pose</label>
+  <label id="markerslbl" title="the icons above the players — what the data gives for each">
+    <input id="markers" type="checkbox" checked> markers</label>
   <label id="stadiumlbl" title="the stands, boards and corner flags — scenery, not data">
     <input id="stadium" type="checkbox" checked> stadium</label>
 </div>

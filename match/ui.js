@@ -91,6 +91,12 @@ export function createUI({ match, roster, N, FPS, params, teamTag, dlog }) {
   let names = false;
   const namesBox = document.getElementById('names');
   namesBox.onchange = () => { names = namesBox.checked; };
+  // the icons over the heads saying what the data gives for each player
+  // (markers.js): on unless ?markers=0
+  const markersBox = document.getElementById('markers');
+  let markers = params.get('markers') !== '0';
+  markersBox.checked = markers;
+  markersBox.onchange = () => { markers = markersBox.checked; };
   // 'clips' debug overlay (press C): live clip key + playback rate + smoothed
   // pace above every head — naming WHICH animation is acting up beats guessing
   // from the pose. Sprite canvases redraw only when their text changes.
@@ -233,6 +239,7 @@ export function createUI({ match, roster, N, FPS, params, teamTag, dlog }) {
     get raw() { return raw; },
     get cam() { return cam; },
     get names() { return names; },
+    get markers() { return markers; },
     get clips() { return clips; },
     get frame() { return frame; },
     get playing() { return playing; },

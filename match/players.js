@@ -323,9 +323,9 @@ export function createPlayers({ roster, clipsGlb, clipOf, bodyMeasure, scene, ca
     pl.icoTracked.material.opacity = seen * (1 - posed) * 0.85;
     pl.icoPosed.material.opacity = seen * posed * 0.9;
     pl.icoGuess.material.opacity = a * Math.max(0, (0.6 - pl.det) / 0.6) * 0.9;
-    pl.icoTracked.visible = pl.icoTracked.material.opacity > 0.03;
-    pl.icoPosed.visible = pl.icoPosed.material.opacity > 0.03;
-    pl.icoGuess.visible = pl.icoGuess.material.opacity > 0.03;
+    pl.icoTracked.visible = ui.markers && pl.icoTracked.material.opacity > 0.03;
+    pl.icoPosed.visible = ui.markers && pl.icoPosed.material.opacity > 0.03;
+    pl.icoGuess.visible = ui.markers && pl.icoGuess.material.opacity > 0.03;
     // past 50 m the icons grow with distance to stay readable at pitch zoom
     const dist = camera.position.distanceTo(pl.rig.position);
     const is = 0.36 * Math.max(1, dist / 50);
